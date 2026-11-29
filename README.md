@@ -12,7 +12,7 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Konfiguracja Calamares (zypper, GRUB2, dracut, btrfs) | `rootfs/etc/calamares/` |
 | Motyw: QSS, slideshow, pełny ekran | `rootfs/etc/calamares/branding/zenit/` |
 | Ekran wyboru środowisk z **podglądem** (QML) | `modules/zenitdesktop/` |
-| Instalacja wybranych środowisk + display manager (Python) | `modules/zenitdesktopjob/` |
+| Instalacja wybranych środowisk + display manager: logika w **Z#** (`main.zsharp`), uruchamiana mostkiem Pythona `main.py` | `dist/etc/calamares/modules/zenitdesktopjob/` |
 | Sesja Openbox na cały ekran + ekran startowy Instalacja/Live | `rootfs/usr/bin/zenit-*`, `rootfs/etc/zenit/openbox/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
@@ -48,8 +48,26 @@ zastąpią wygenerowane makiety.
 
 ## Wymagane pakiety w obrazie live
 
-`calamares` (Qt6, z modułami QML/Python), `python3-PyYAML`, `python3-qt5` (ekran startowy; fallback: `yad`),
+`calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb) albo binarka `zenitdesktopjob.bin`, `python3-PyYAML`, `python3-qt5` (ekran startowy; fallback: `yad`),
 `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager-applet` / `nm-connection-editor` (Wi-Fi), `dracut`, `grub2`.
+
+## Moduł `zenitdesktopjob` (Z# w Calamares)
+
+Calamares ładuje moduły typu *job* tylko przez interfejsy `python`, `process` i `qtplugin` — interfejsu `Z#` nie ma.
+Dlatego `module.desc` wskazuje `main.py` (cienki mostek), który uruchamia `main.zsharp` i tłumaczy jego wyjście
+(`@@zenit@@ PROGRESS x`, `@@zenit@@ ERROR<TAB>tytuł<TAB>opis`) na postęp/błąd Calamaresa. Wybór programu uruchamiającego Z#:
+`zenitdesktopjob.bin` (zbudowany zzc przy budowie obrazu) → `zsi` → `zzc run` (gdy poprzedni nie wystartuje, próbowany jest następny).
+Dane wejściowe przekazują zmienne `ZENIT_ROOT`, `ZENIT_DESKTOPS`, `ZENIT_JOB_DIR`; katalog środowisk to `desktops.json` obok skryptu
+(`data/desktops.yaml` → JSON; w `dist/` jest już wygenerowany). Przy zenitd usługi włącza `zenitctl`.
+
+Testy: `ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp tests/run.sh`.
+
+## Tryby (ustawia zlb / workflow repozytorium Zenit; klucze w `/etc/zenit/distro.conf`)
+
+* `INSTALLER_MODE="fullscreen"` – po starcie pełnoekranowy instalator zamiast środowiska graficznego (przycisk *Wypróbuj* tylko gdy `LIVE_SESSION_FILE` niepusty).
+* `INSTALLER_MODE="live-desktop"` – tryb live z wybranym środowiskiem (`LIVE_SESSION_FILE`) i skrótem „Zainstaluj Zenit Linux”.
+* `ATOMIC="true"` – instalator uruchamia `zenit-atomic-setup` (root `ro`, overlay `/etc`, snapper); `zenit-atomic` to nakładka na `transactional-update`.
+* `INIT="zenitd"` – usługi przez `zenitctl`, restart DM bez `systemd-run`.
 
 ## Uwagi – do weryfikacji przy pierwszym buildzie
 
@@ -64,3 +82,6 @@ YAML/Python/XML/Bash oraz sam build. Sprawdź kolejno:
 * **Instalacja środowisk wymaga internetu** (jest wymóg w `welcome.conf`). Tryb offline = osobna lista pakietów w squashfs.
 * Display manager: tylko **SDDM** w sesji live (inne DM wymagają własnego odpowiednika `10-…`/`99-…`).
 * UI jest po polsku (stringi w QML/branding); Calamares tłumaczy własne ekrany sam.
+
+* **Układ repozytorium:** to archiwum zawiera gotowe `dist/` (bez `rootfs/`, `tools/`, `assets/`), więc `build.zsharp` kończy się czytelnym błędem; zlb nakłada `dist/` bezpośrednio. Logo (`zenit-logo.png`, `zenit-icon.png`) trzeba dodać do `dist/etc/calamares/branding/zenit/`.
+* **System atomowy** (`zenit-atomic-setup`) i działanie pod zenitd nie były uruchamiane w prawdziwej instalacji — zweryfikuj na VM.
