@@ -41,8 +41,13 @@ func main() {
     Os.mkdir("/etc/sddm.conf.d");
     Os.writeFile("/etc/sddm.conf.d/99-zenit-switch.conf",
         "[Autologin]\nUser=" . ($conf["LIVE_USER"] ?? "liveuser") . "\nSession=" . $session . "\nRelogin=false\n");
-    # Restart DM w tle – kończy bieżącą sesję i startuje wybraną
-    Os.run("systemd-run", ["--no-block", "--on-active=1", "systemctl", "restart", "display-manager.service"]);
+    # Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
+    # systemd: systemd-run (timer przeżyje śmierć sesji); zenitd/inne: odłączony proces (setsid) z opóźnieniem.
+    if (Os.which("systemd-run") !== null && Os.isDir("/run/systemd/system")) {
+        Os.run("systemd-run", ["--no-block", "--on-active=1", "systemctl", "restart", "display-manager.service"]);
+    } else {
+        Os.shell("setsid sh -c 'sleep 1; systemctl restart display-manager.service || zenitctl restart display-manager.service' >/dev/null 2>&1 </dev/null &");
+    }
     return 0;
 }
 
