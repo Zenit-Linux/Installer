@@ -1,6 +1,6 @@
 #!/usr/bin/zsi
 # Zenit Linux – pełnoekranowy ekran startowy live: Instalacja / Tryb live.
-# Na stdout wypisuje: install | live | reboot | poweroff.  Wymaga pakietu yad (GTK).
+# Na stdout wypisuje: install | live | reboot | poweroff.  Wymaga zenity (domyślnie, jest w repozytoriach openSUSE) albo yad (jeśli zainstalowany).
 # Okno ma tytuł "zenit-live-chooser" – dopasowuje je reguła w /etc/zenit/openbox/rc.xml.
 import Std.Os;
 
@@ -19,9 +19,42 @@ func readDistroConf($path = "/etc/zenit/distro.conf") {
     return $conf;
 }
 
+# okno wyboru przez zenity: „Zainstaluj" = przycisk OK (kod 0), pozostałe to extra-button (zenity wypisuje etykietę, kod 1);
+# Esc / „Odśwież" = kod 1 bez etykiety → ekran pojawi się ponownie (nigdy nie wyłącza komputera przypadkiem)
+func chooseZenity($name, $hasLive) {
+    $text = "<span size='xx-large' weight='bold' foreground='#D4A93A'>" . $name . "</span>\n\n<span foreground='#A99C74'>Co chcesz zrobić?</span>";
+    $args = ["--question", "--title", "zenit-live-chooser", "--no-wrap", "--text", $text,
+             "--ok-label", "Zainstaluj", "--cancel-label", "Odśwież"];
+    if ($hasLive) { $args[] = "--extra-button"; $args[] = "Wypróbuj (tryb live)"; }
+    if (Os.which("nm-connection-editor") !== null) { $args[] = "--extra-button"; $args[] = "Sieć / Wi-Fi"; }
+    $args[] = "--extra-button"; $args[] = "Uruchom ponownie";
+    $args[] = "--extra-button"; $args[] = "Wyłącz";
+    $r = Os.run("zenity", $args);
+    if ($r["status"] === 0) { return "install"; }
+    $label = trim($r["stdout"]);
+    if ($label === "Wypróbuj (tryb live)") { return "live"; }
+    if ($label === "Uruchom ponownie") { return "reboot"; }
+    if ($label === "Wyłącz") { return "poweroff"; }
+    if ($label === "Sieć / Wi-Fi") { try { Os.run("nm-connection-editor"); } catch (Exception $e) { } }
+    return "";
+}
+
 func main() {
     $logo = "/usr/share/zenit/logo-dark.png";
     $name = readDistroConf()["DISTRO_NAME"] ?? "Zenit Linux";
+    # „Wypróbuj" tylko, gdy w obrazie jest środowisko do trybu live (LIVE_SESSION_FILE; pusty w trybie fullscreen bez DE)
+    $hasLive = (readDistroConf()["LIVE_SESSION_FILE"] ?? "") !== "";
+
+    # 1) zenity (pakiet `zenity` — w repozytoriach openSUSE, w przeciwieństwie do `yad`)
+    if (Os.which("zenity") !== null) {
+        $choice = "";
+        try { $choice = chooseZenity($name, $hasLive); }
+        catch (Exception $e) { eecho("zenit-live-chooser: błąd zenity (" . $e->getMessage() . ")"); }
+        echo $choice;
+        return 0;
+    }
+
+    # 2) yad (jeśli ktoś go doinstalował)
     $args = [
         "--title", "zenit-live-chooser",
         "--fullscreen", "--center", "--no-escape",
@@ -29,8 +62,7 @@ func main() {
         "--text", "<span size='xx-large' weight='bold' foreground='#D4A93A'>" . $name . "</span>\n<span foreground='#A99C74'>Co chcesz zrobić?</span>",
         "--button", "Zainstaluj:10"
     ];
-    # „Wypróbuj" tylko, gdy w obrazie jest środowisko do trybu live (LIVE_SESSION_FILE; pusty w trybie fullscreen bez DE)
-    if ((readDistroConf()["LIVE_SESSION_FILE"] ?? "") !== "") {
+    if ($hasLive) {
         $args[] = "--button";
         $args[] = "Wypróbuj (tryb live):20";
     }
@@ -44,7 +76,7 @@ func main() {
 
     $rc = -1;
     try { $rc = Os.run("yad", $args)["status"]; }
-    catch (Exception $e) { eecho("zenit-live-chooser: brak yad (" . $e->getMessage() . ")"); }
+    catch (Exception $e) { eecho("zenit-live-chooser: brak zenity i yad (" . $e->getMessage() . ")"); }
 
     $map = [10 => "install", 20 => "live", 30 => "reboot", 40 => "poweroff"];
     $out = $map[$rc] ?? "";
