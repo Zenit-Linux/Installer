@@ -1,6 +1,9 @@
 ---
+# Calamares ładuje moduły typu "job" wyłącznie przez interfejsy: python | process | qtplugin | pythonqt.
+# Interfejsu "Z#" nie ma, więc moduł jest cienkim mostkiem w Pythonie (main.py), a cała logika
+# siedzi w main.zsharp (Z#), uruchamianym przez main.py (zsi / prekompilowana binarka / zzc).
 type:      "job"
 name:      "zenitdesktopjob"
-interface: "Z#"
-script:    "main.zsharp"
+interface: "python"
+script:    "main.py"
 noconfig:  true
