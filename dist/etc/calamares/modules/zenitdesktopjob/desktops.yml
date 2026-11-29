@@ -14,6 +14,7 @@ desktops:
     - '#1B2A49'
     - '#6A3C8F'
   unavailable: false
+  session: plasma.desktop
 - id: gnome
   name: GNOME
   type: Wayland + X11
@@ -29,6 +30,7 @@ desktops:
     - '#2B3A67'
     - '#C06C84'
   unavailable: false
+  session: gnome.desktop
 - id: xfce
   name: Xfce
   type: X11
@@ -43,6 +45,7 @@ desktops:
     - '#16324F'
     - '#2A7F8E'
   unavailable: false
+  session: xfce.desktop
 - id: wayfire
   name: Wayfire
   type: Wayland
@@ -64,6 +67,7 @@ desktops:
     - '#10243F'
     - '#7B2D6B'
   unavailable: false
+  session: wayfire.desktop
 - id: cosmic
   name: COSMIC
   type: Wayland
@@ -86,6 +90,7 @@ desktops:
     - '#101820'
     - '#3B2A5A'
   unavailable: false
+  session: cosmic.desktop
 - id: lxde
   name: LXDE
   type: X11
@@ -100,6 +105,7 @@ desktops:
     - '#2C3E50'
     - '#4CA1AF'
   unavailable: false
+  session: LXDE.desktop
 - id: lxqt
   name: LXQt
   type: X11 + Wayland
@@ -114,6 +120,7 @@ desktops:
     - '#232F3E'
     - '#5B86E5'
   unavailable: false
+  session: lxqt.desktop
 - id: blue
   name: Blue Environment
   type: Wkrótce
@@ -128,6 +135,7 @@ desktops:
     - '#0A1B4D'
     - '#2F6BFF'
   unavailable: false
+  session: ''
 - id: mate
   name: MATE
   type: X11
@@ -142,6 +150,7 @@ desktops:
     - '#2D4A3E'
     - '#7A9E7E'
   unavailable: false
+  session: mate.desktop
 - id: cinnamon
   name: Cinnamon
   type: X11
@@ -160,6 +169,7 @@ desktops:
     - '#273B2E'
     - '#5E8F6D'
   unavailable: false
+  session: cinnamon.desktop
 - id: budgie
   name: Budgie
   type: X11 + Wayland
@@ -179,6 +189,7 @@ desktops:
     - '#1F2B47'
     - '#4E6FAE'
   unavailable: false
+  session: budgie-desktop.desktop
 - id: enlightenment
   name: Enlightenment
   type: X11 + Wayland
@@ -193,6 +204,7 @@ desktops:
     - '#0B132B'
     - '#3A506B'
   unavailable: false
+  session: enlightenment.desktop
 - id: sway
   name: Sway
   type: Wayland
@@ -217,6 +229,7 @@ desktops:
     - '#101418'
     - '#26333F'
   unavailable: false
+  session: sway.desktop
 - id: hyprland
   name: Hyprland
   type: Wayland
@@ -240,6 +253,7 @@ desktops:
     - '#1A1033'
     - '#6D2E6E'
   unavailable: false
+  session: hyprland.desktop
 - id: i3
   name: i3
   type: X11
@@ -262,6 +276,7 @@ desktops:
     - '#111111'
     - '#2B2B2B'
   unavailable: false
+  session: i3.desktop
 - id: openbox
   name: Openbox
   type: X11
@@ -281,6 +296,7 @@ desktops:
     - '#1C1C28'
     - '#34345A'
   unavailable: false
+  session: openbox.desktop
 - id: fluxbox
   name: Fluxbox
   type: X11
@@ -297,6 +313,7 @@ desktops:
     - '#102A43'
     - '#486581'
   unavailable: false
+  session: fluxbox.desktop
 - id: icewm
   name: IceWM
   type: X11
@@ -312,6 +329,7 @@ desktops:
     - '#2F3E52'
     - '#5D7B99'
   unavailable: false
+  session: icewm-session.desktop
 - id: jwm
   name: JWM
   type: X11
@@ -328,6 +346,7 @@ desktops:
     - '#2B2118'
     - '#59432C'
   unavailable: false
+  session: jwm.desktop
 - id: awesome
   name: Awesome
   type: X11
@@ -347,6 +366,7 @@ desktops:
     - '#0D1B2A'
     - '#1B3A57'
   unavailable: false
+  session: awesome.desktop
 - id: bspwm
   name: bspwm
   type: X11
@@ -368,6 +388,7 @@ desktops:
     - '#161320'
     - '#3A2E4F'
   unavailable: false
+  session: bspwm.desktop
 - id: qtile
   name: Qtile
   type: X11 + Wayland
@@ -389,6 +410,7 @@ desktops:
     - '#0F2027'
     - '#2C5364'
   unavailable: false
+  session: qtile.desktop
 - id: labwc
   name: Labwc
   type: Wayland
@@ -410,6 +432,7 @@ desktops:
     - '#1B2430'
     - '#3D5A80'
   unavailable: false
+  session: labwc.desktop
 common:
   x11:
   - xorg-x11-server
