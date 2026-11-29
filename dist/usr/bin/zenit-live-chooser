@@ -27,9 +27,13 @@ func main() {
         "--fullscreen", "--center", "--no-escape",
         "--text-align", "center", "--buttons-layout", "center",
         "--text", "<span size='xx-large' weight='bold' foreground='#D4A93A'>" . $name . "</span>\n<span foreground='#A99C74'>Co chcesz zrobić?</span>",
-        "--button", "Zainstaluj:10",
-        "--button", "Wypróbuj (tryb live):20"
+        "--button", "Zainstaluj:10"
     ];
+    # „Wypróbuj" tylko, gdy w obrazie jest środowisko do trybu live (LIVE_SESSION_FILE; pusty w trybie fullscreen bez DE)
+    if ((readDistroConf()["LIVE_SESSION_FILE"] ?? "") !== "") {
+        $args[] = "--button";
+        $args[] = "Wypróbuj (tryb live):20";
+    }
     if (Os.which("nm-connection-editor") !== null) {
         $args[] = "--button";
         $args[] = "Sieć / Wi-Fi:nm-connection-editor";
