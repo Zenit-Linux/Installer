@@ -1,0 +1,56 @@
+#!/usr/bin/zsi
+# Zenit Linux (wariant atomowy) – nakładka na transactional-update / snapper.
+# Zmiany systemu idą do nowej migawki i wchodzą w życie po restarcie; bieżący root jest tylko do odczytu.
+#   zenit-atomic update            pełna aktualizacja (zypper dup w migawce)
+#   zenit-atomic install PAKIET…   instalacja pakietów
+#   zenit-atomic remove PAKIET…    usunięcie pakietów
+#   zenit-atomic shell             powłoka w nowej migawce (zmiany po restarcie)
+#   zenit-atomic rollback [NR]     powrót do poprzedniej (lub wskazanej) migawki
+#   zenit-atomic status            lista migawek
+#   zenit-atomic reboot            restart do nowej migawki
+import Std.Os;
+
+func usage() {
+    echo "użycie: zenit-atomic update | install PAKIET… | remove PAKIET… | shell | rollback [NR] | status | reboot";
+    return 2;
+}
+
+func need($cmd) {
+    if (Os.which($cmd) === null) { eecho("zenit-atomic: brak polecenia " . $cmd . " (pakiet transactional-update / snapper)"); return false; }
+    return true;
+}
+
+func withArgs($a, $b) {
+    foreach ($b as $x) { $a[] = $x; }
+    return $a;
+}
+
+func main() {
+    $args = Os.args();
+    if (count($args) === 0) { return usage(); }
+    $cmd = $args[0];
+    $rest = array_slice($args, 1);
+    if (!Os.isFile("/etc/zenit/atomic")) {
+        eecho("zenit-atomic: to nie jest system atomowy (brak /etc/zenit/atomic)");
+        return 1;
+    }
+    if ($cmd === "update") { if (!need("transactional-update")) { return 3; } return Os.exec("transactional-update", ["dup"]); }
+    if ($cmd === "install") {
+        if (count($rest) === 0 || !need("transactional-update")) { return count($rest) === 0 ? usage() : 3; }
+        return Os.exec("transactional-update", withArgs(["pkg", "install"], $rest));
+    }
+    if ($cmd === "remove") {
+        if (count($rest) === 0 || !need("transactional-update")) { return count($rest) === 0 ? usage() : 3; }
+        return Os.exec("transactional-update", withArgs(["pkg", "remove"], $rest));
+    }
+    if ($cmd === "shell") { if (!need("transactional-update")) { return 3; } return Os.exec("transactional-update", ["shell"]); }
+    if ($cmd === "rollback") {
+        if (!need("transactional-update")) { return 3; }
+        return Os.exec("transactional-update", withArgs(["rollback"], $rest));
+    }
+    if ($cmd === "status") { if (!need("snapper")) { return 3; } return Os.exec("snapper", ["-c", "root", "list"]); }
+    if ($cmd === "reboot") { return Os.exec("systemctl", ["reboot"]); }
+    return usage();
+}
+
+exit(main());
