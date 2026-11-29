@@ -48,8 +48,8 @@ zastąpią wygenerowane makiety.
 
 ## Wymagane pakiety w obrazie live
 
-`calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb) albo binarka `zenitdesktopjob.bin`, `python3-PyYAML`, `python3-qt5` (ekran startowy; fallback: `yad`),
-`openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager-applet` / `nm-connection-editor` (Wi-Fi), `dracut`, `grub2`.
+`calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb) albo binarka `zenitdesktopjob.bin`, `python3-PyYAML`, `python3-qt5` (ekran startowy),
+`zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager-applet` / `nm-connection-editor` (Wi-Fi), `dracut`, `grub2`.
 
 ## Moduł `zenitdesktopjob` (Z# w Calamares)
 
