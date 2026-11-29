@@ -2,7 +2,8 @@
 # Zenit Linux – instaluje wybrane środowiska graficzne w docelowym systemie (zypper)
 # i konfiguruje display manager. Wybór pochodzi z ekranu QML (Global Storage: zenit_desktops).
 #
-# Uruchamiany przez mostek main.py (Calamares ładuje moduły job tylko przez interfejs Pythona):
+# Uruchamiany przez mostek main.py (Calamares ładuje moduły job tylko przez interfejsy python/process/qtplugin –
+# interfejsu "Z#" nie ma). Mostek wybiera: zenitdesktopjob.bin (zzc) → zsi → zzc run:
 #   /usr/bin/zsi main.zsharp
 # Wejście (zmienne środowiska ustawia mostek):
 #   ZENIT_ROOT      punkt montowania docelowego systemu (rootMountPoint)
@@ -76,6 +77,33 @@ func zypperInstall($root, $pkgs, $recommends = false) {
     return $rc;
 }
 
+# Czy w docelowym systemie działa zenitd (zamiast systemd)? Wtedy usługi włączamy przez zenitctl.
+func usesZenitd($root) {
+    return Os.isFile($root . "/usr/lib/zenit/zenitd") && Os.isFile($root . "/usr/bin/zenitctl");
+}
+
+func enableService($root, $dm) {
+    if (usesZenitd($root)) {
+        if (targetCall($root, ["/usr/bin/zenitctl", "enable", $dm . ".service"]) === 0) { return true; }
+        warning("zenitctl enable " . $dm . ".service nie powiodło się");
+        return false;
+    }
+    if (targetCall($root, ["systemctl", "enable", "display-manager.service"]) === 0) { return true; }
+    return targetCall($root, ["systemctl", "enable", $dm . ".service"]) === 0;
+}
+
+# zenitd: cel domyślny graphical.target (jeśli zenitd go dostarcza), żeby display manager wystartował.
+func setZenitdGraphicalTarget($root) {
+    $t = "/usr/lib/zenit/system/graphical.target";
+    if (!Os.isFile($root . $t)) {
+        warning("zenitd nie dostarcza graphical.target – display manager może nie wystartować");
+        return null;
+    }
+    Os.mkdir($root . "/etc/zenit/system");
+    targetCall($root, ["ln", "-sfn", $t, "/etc/zenit/system/default.target"]);
+    return null;
+}
+
 func configureDisplayManager($root, $dm) {
     # openSUSE: alternatywa + sysconfig + unit display-manager.service
     targetCall($root, ["update-alternatives", "--set", "default-displaymanager",
@@ -99,9 +127,7 @@ func configureDisplayManager($root, $dm) {
     } catch (Exception $e) {
         warning("Nie udało się zapisać " . $path . ": " . $e->getMessage());
     }
-    if (targetCall($root, ["systemctl", "enable", "display-manager.service"]) !== 0) {
-        targetCall($root, ["systemctl", "enable", $dm . ".service"]);
-    }
+    if (!enableService($root, $dm)) { warning("Nie udało się włączyć usługi display managera " . $dm); }
     return null;
 }
 
@@ -116,7 +142,12 @@ func main() {
     }
     if (count($wanted) === 0) { $wanted = ["plasma"]; }
 
-    $data = Json.decode(Os.readFile($jobDir . "/desktops.json"));
+    if (!Os.isFile($jobDir . "/desktops.json")) {
+        return fail("Błąd konfiguracji", "Brak " . $jobDir . "/desktops.json (katalog środowisk; generuje go build.zsharp z desktops.yaml).");
+    }
+    $data = null;
+    try { $data = Json.decode(Os.readFile($jobDir . "/desktops.json")); }
+    catch (Exception $e) { return fail("Błąd konfiguracji", "desktops.json: " . $e->getMessage()); }
     $catalogue = [];
     foreach ($data["desktops"] as $d) { $catalogue[$d["id"]] = $d; }
     $conf = readDistroConf();
@@ -175,6 +206,7 @@ func main() {
     $dm = $primary["dm"] ?? "sddm";
     zypperInstall($root, $data["dm_packages"][$dm] ?? [$dm]);
     configureDisplayManager($root, $dm);
+    if (usesZenitd($root)) { setZenitdGraphicalTarget($root); }
 
     # Zapamiętaj wybór (informacyjnie)
     Os.mkdir($root . "/etc/zenit");
