@@ -104,6 +104,10 @@ func main() {
     $base = $conf["BASE"] ?? "tumbleweed";
 
     echo "==> " . ($conf["DISTRO_NAME"] ?? "") . " " . ($conf["DISTRO_VERSION"] ?? "") . " (baza: " . $base . ")";
+    if (!Os.isDir("rootfs") || !Os.isDir("tools")) {
+        die("Brak rootfs/ lub tools/ — to repozytorium zawiera gotowe drzewo dist/ (bez źródeł generatora). Użyj dist/ bezpośrednio "
+            . "(zlb: installer.dist = \"dist\"); build.zsharp wymaga pełnych źródeł (rootfs/, tools/, assets/).");
+    }
     Os.removeAll($out);
     Os.mkdir($out);
     must("kopiowanie rootfs", "cp", ["-a", "rootfs/.", $out . "/"]);
@@ -128,6 +132,12 @@ func main() {
     # 3) Katalog środowisk -> QML (desktops.js) + moduł instalacyjny (desktops.yaml)
     must("gen_desktops", "python3", ["tools/gen_desktops.py", "data/desktops.yaml", $base,
         $cal . "/modules/zenitdesktop/desktops.js", $cal . "/modules/zenitdesktopjob/desktops.yaml"]);
+
+    # 3a) (opcjonalnie) moduł zenitdesktopjob jako natywna binarka zzc — niezależność od zsi w systemie live
+    if (Os.which("zzc") !== null) {
+        $jobDir = $cal . "/modules/zenitdesktopjob";
+        must("zzc: moduł zenitdesktopjob", "zzc", [$jobDir . "/main.zsharp", "-o", $jobDir . "/zenitdesktopjob.bin"]);
+    }
 
     # 3b) Ten sam katalog jako JSON – moduł instalacyjny w Z# (stdlib nie ma parsera YAML)
     must("desktops.json", "python3", ["-c",
