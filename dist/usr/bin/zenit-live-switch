@@ -39,7 +39,7 @@ func main() {
         return 1;
     }
     Os.mkdir("/etc/sddm.conf.d");
-    Os.writeFile("/etc/sddm.conf.d/99-zenit-switch.conf",
+    Os.writeFile("/etc/sddm.conf.d/zzz-zenit-switch.conf",
         "[Autologin]\nUser=" . ($conf["LIVE_USER"] ?? "liveuser") . "\nSession=" . $session . "\nRelogin=false\n");
     # Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
     # systemd: systemd-run (timer przeżyje śmierć sesji); zenitd/inne: odłączony proces (setsid) z opóźnieniem.
