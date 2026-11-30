@@ -30,7 +30,7 @@ w `assets/zenit-logo.png`, i uruchom `./build.sh swoj.conf`. Środowiska niedost
 
 ## Jak działa start live
 
-1. SDDM robi autologin do sesji **`zenit-installer`** (`/etc/sddm.conf.d/10-zenit-installer.conf`).
+1. SDDM robi autologin do sesji **`zenit-installer`** (`/etc/sddm.conf.d/zz-zenit-installer.conf`).
 2. Sesja uruchamia **Openbox** (bez menu i skrótów) i pełnoekranowy ekran startowy: **Zainstaluj / Wypróbuj (live)**.
 3. *Zainstaluj* → Calamares na cały ekran (`windowExpanding: fullscreen` + reguła w `rc.xml`).
 4. *Wypróbuj* → `zenit-live-switch live` ustawia autologin na `LIVE_SESSION_FILE` i restartuje DM –
