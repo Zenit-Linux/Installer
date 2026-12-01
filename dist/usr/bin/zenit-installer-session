@@ -22,6 +22,16 @@ else
 fi
 sleep 1
 
+# Ekran wyboru ma sens tylko, gdy obraz ma środowisko graficzne do trybu live (LIVE_SESSION_FILE). W trybie fullscreen bez DE
+# jedyne sensowne działanie to instalacja — uruchamiamy instalator od razu (autologin → instalator, bez klikania i bez zenity/GTK).
+conf="${ZENIT_DISTRO_CONF:-/etc/zenit/distro.conf}"
+live=""
+[ -f "$conf" ] && live="$(sed -n 's/^LIVE_SESSION_FILE=//p' "$conf" | head -n 1 | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+if [ -z "$live" ]; then
+    echo "brak środowiska live (LIVE_SESSION_FILE puste) — uruchamiam instalator bez ekranu wyboru"
+    exec "$BIN/zenit-installer"
+fi
+
 # gdy ekran wyboru nie działa (np. brak zenity), nie wracamy do ekranu logowania, tylko uruchamiamy instalator
 fails=0
 while :; do
