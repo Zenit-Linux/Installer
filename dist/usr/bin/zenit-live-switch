@@ -1,54 +1,41 @@
-#!/usr/bin/zsi
+#!/bin/sh
 # Przełącza sesję autologin: "live" -> środowisko graficzne systemu live,
 #                           "installer" -> pełnoekranowy instalator (Openbox).
 # Działa jako root (sam wywołuje sudo, jeśli trzeba).
-import Std.Os;
-import Std.Path;
+mode="${1:-}"
 
-# Czyta /etc/zenit/distro.conf (linie NAZWA="wartość") do tablicy asocjacyjnej.
-func readDistroConf($path = "/etc/zenit/distro.conf") {
-    $conf = [];
-    if (!Os.isFile($path)) { return $conf; }
-    foreach (Os.readLines($path) as $raw) {
-        $ln = trim($raw);
-        $eq = index_of($ln, "=");
-        if ($ln === "" || starts_with($ln, "#") || $eq <= 0) { continue; }
-        $val = trim(substr($ln, $eq + 1));
-        if (strlen($val) > 0 && substr($val, 0, 1) === "\"") { $val = substr($val, 1); }
-        if (strlen($val) > 0 && substr($val, strlen($val) - 1, 1) === "\"") { $val = substr($val, 0, strlen($val) - 1); }
-        $conf[substr($ln, 0, $eq)] = $val;
-    }
-    return $conf;
+if [ "$(id -u)" != "0" ]; then
+    self="$(readlink -f "$0")"
+    exec sudo -n "$self" "$@"
+fi
+
+conf="${ZENIT_DISTRO_CONF:-/etc/zenit/distro.conf}"
+# wartość NAZWA="wartość" z /etc/zenit/distro.conf (puste, gdy brak)
+getconf() {
+    [ -f "$conf" ] || return 0
+    sed -n "s/^$1=//p" "$conf" | head -n 1 | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//'
 }
 
-func main() {
-    $args = Os.args();
-    $mode = count($args) > 0 ? $args[0] : "";
-    if (trim(Os.run("id", ["-u"])["stdout"]) !== "0") {
-        $self = Path.absolute(System.args()[0]);
-        $a = ["-n", $self];
-        foreach ($args as $x) { $a[] = $x; }
-        return Os.exec("sudo", $a);
-    }
-    $conf = readDistroConf();
-    $session = "";
-    if ($mode === "live") { $session = $conf["LIVE_SESSION_FILE"] ?? ""; }
-    else if ($mode === "installer") { $session = "zenit-installer.desktop"; }
-    else {
-        eecho("Użycie: " . System.args()[0] . " live|installer");
-        return 1;
-    }
-    Os.mkdir("/etc/sddm.conf.d");
-    Os.writeFile("/etc/sddm.conf.d/zzz-zenit-switch.conf",
-        "[Autologin]\nUser=" . ($conf["LIVE_USER"] ?? "liveuser") . "\nSession=" . $session . "\nRelogin=false\n");
-    # Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
-    # systemd: systemd-run (timer przeżyje śmierć sesji); zenitd/inne: odłączony proces (setsid) z opóźnieniem.
-    if (Os.which("systemd-run") !== null && Os.isDir("/run/systemd/system")) {
-        Os.run("systemd-run", ["--no-block", "--on-active=1", "systemctl", "restart", "display-manager.service"]);
-    } else {
-        Os.shell("setsid sh -c 'sleep 1; systemctl restart display-manager.service || zenitctl restart display-manager.service' >/dev/null 2>&1 </dev/null &");
-    }
-    return 0;
-}
+case "$mode" in
+    live)      session="$(getconf LIVE_SESSION_FILE)" ;;
+    installer) session="zenit-installer.desktop" ;;
+    *)
+        echo "Użycie: $0 live|installer" >&2
+        exit 1
+        ;;
+esac
 
-exit(main());
+user="$(getconf LIVE_USER)"
+[ -n "$user" ] || user="liveuser"
+dir="${ZENIT_SDDM_DIR:-/etc/sddm.conf.d}"
+mkdir -p "$dir"
+printf '[Autologin]\nUser=%s\nSession=%s\nRelogin=false\n' "$user" "$session" > "$dir/zzz-zenit-switch.conf"
+
+# Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
+# systemd: systemd-run (timer przeżyje śmierć sesji); zenitd/inne: odłączony proces (setsid) z opóźnieniem.
+if command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemd-run --no-block --on-active=1 systemctl restart display-manager.service
+else
+    setsid sh -c 'sleep 1; systemctl restart display-manager.service || zenitctl restart display-manager.service' >/dev/null 2>&1 </dev/null &
+fi
+exit 0
