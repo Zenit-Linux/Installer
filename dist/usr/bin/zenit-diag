@@ -1,0 +1,114 @@
+#!/bin/sh
+# Zenit Linux – diagnostyka systemu live / instalatora (tylko odczyt, niczego nie zmienia).
+#   zenit-diag [sekcja]      sekcje: sddm | session | installer | system | all (domyślnie all)
+# Wynik idzie na ekran i do /tmp/zenit-diag.txt (podgląd: less -S /tmp/zenit-diag.txt).
+# Krótsze ekrany do sfotografowania:  zenit-diag sddm | head -45
+OUT=/tmp/zenit-diag.txt
+SEC="${1:-all}"
+[ "$(id -u)" = 0 ] && SUDO="" || SUDO="sudo -n"
+
+sec()  { printf '\n######## %s\n' "$*"; }
+# run: pokazuje polecenie i jego wynik (stderr też), nigdy nie przerywa skryptu
+run()  { printf '$ %s\n' "$*"; sh -c "$*" 2>&1; return 0; }
+# lim N polecenie: tylko pierwsze N linii
+lim()  { n="$1"; shift; printf '$ %s   (pierwsze %s linii)\n' "$*" "$n"; sh -c "$*" 2>&1 | head -n "$n"; return 0; }
+chk()  { for c in "$@"; do command -v "$c" >/dev/null 2>&1 && printf 'ok     %s\n' "$c" || printf 'BRAK   %s\n' "$c"; done; }
+
+# moduły z sequence: w settings.conf — czy istnieją (katalog modułu lub .conf); BRAK = Calamares się wywróci
+check_modules() {
+    conf="${CAL_SETTINGS:-/etc/calamares/settings.conf}"
+    [ -f "$conf" ] || { echo "brak $conf"; return 0; }
+    sed -n '/^sequence:/,$p' "$conf" | grep -E '^[[:space:]]*-[[:space:]]+[a-z0-9_@-]+[[:space:]]*$' \
+        | sed 's/^[[:space:]]*-[[:space:]]*//; s/[[:space:]]*$//' | while read -r m; do
+        n="${m%%@*}"; found=0
+        for d in /etc/calamares/modules /usr/lib64/calamares/modules /usr/lib/calamares/modules; do
+            if [ -e "$d/$n" ] || [ -e "$d/$n.conf" ]; then found=1; break; fi
+        done
+        [ "$found" = 1 ] && echo "ok     $m" || echo "BRAK   $m"
+    done
+}
+
+do_system() {
+    sec "SYSTEM"
+    run "grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release; uname -r; id; echo LANG=\$LANG; cat /etc/locale.conf"
+    run "locale -a | head -5"
+    run "systemctl --failed --no-legend"
+    lim 25 "journalctl -b -p err -o cat --no-pager"
+    run "findmnt -no SOURCE,FSTYPE,TARGET /"
+    run "ip -br addr"
+}
+
+do_sddm() {
+    sec "SDDM: usługa i wersja"
+    run "sddm --version"
+    run "systemctl is-enabled display-manager sddm; systemctl is-active display-manager sddm"
+    run "readlink -f /etc/systemd/system/display-manager.service"
+    sec "SDDM: konfiguracja (kolejność: /usr/lib/sddm/sddm.conf.d → /etc/sddm.conf.d → /etc/sddm.conf; późniejsze wygrywa)"
+    run "ls -l /usr/lib/sddm/sddm.conf.d /etc/sddm.conf.d /etc/sddm.conf"
+    run "cat /usr/lib/sddm/sddm.conf.d/*.conf /etc/sddm.conf.d/*.conf /etc/sddm.conf 2>/dev/null | grep -v '^#' | grep -v '^\$'"
+    sec "SDDM: sesje (autologin wymaga pliku sesji o nazwie z Session=)"
+    run "ls -l /usr/share/xsessions /usr/share/wayland-sessions"
+    run "grep -H -E '^(Name|Exec|TryExec|Hidden|NoDisplay)=' /usr/share/xsessions/*.desktop"
+    run "ls -l /usr/bin/zenit-installer-session"
+    sec "SDDM: użytkownik live i PAM autologin"
+    run "id live; getent passwd live; getent group autologin nopasswdlogin"
+    run "$SUDO passwd -S live"
+    run "ls -l /etc/pam.d/sddm* /usr/lib/pam.d/sddm*"
+    run "cat /etc/pam.d/sddm-autologin 2>/dev/null || cat /usr/lib/pam.d/sddm-autologin"
+    run "cat /var/lib/sddm/state.conf"
+    sec "SDDM: dziennik (start; szukaj Autologin / session / auth / Failed)"
+    lim 45 "journalctl -b -u sddm -o cat --no-pager"
+    lim 20 "journalctl -b -u sddm -o cat --no-pager | grep -i -E 'autologin|session|auth|pam|fail|unable|cannot'"
+    run "journalctl -b -o cat --no-pager -t sddm-helper | tail -15"
+}
+
+do_session() {
+    sec "SESJA instalatora"
+    run "ps -eo pid,user,etime,comm | grep -E 'Xorg|sddm|openbox|calamares|zenity|yad|zenit' | grep -v grep"
+    run "cat /tmp/zenit-installer-session.log"
+    run "ls -la ~/.local/share/sddm"
+    lim 25 "tail -25 ~/.local/share/sddm/xorg-session.log"
+    lim 15 "tail -15 /var/log/Xorg.0.log"
+    lim 15 "journalctl -b -o cat --no-pager | grep -i -E 'openbox|xsession|zenit-installer'"
+    run "cat /etc/zenit/distro.conf"
+    sec "SESJA: narzędzia i skrypty"
+    chk openbox xsetroot xset zenity yad calamares sudo nm-connection-editor
+    run "head -qn1 /usr/bin/zenit-* | sort | uniq -c"
+    run "ls -l /usr/bin/zenit-*"
+}
+
+do_installer() {
+    sec "INSTALATOR: sudo i uprawnienia"
+    run "sudo -n true && echo 'sudo -n: OK (bez hasła)' || echo 'sudo -n: WYMAGA HASŁA  <-- instalator nie wystartuje'"
+    run "cat /etc/sudoers.d/zenit-live; ls -l /etc/sudoers.d"
+    sec "INSTALATOR: Calamares"
+    run "calamares --version"
+    run "ldd /usr/bin/calamares | grep 'not found' || echo 'ldd: wszystkie biblioteki są'"
+    run "ls /etc/calamares /etc/calamares/modules"
+    lim 40 "grep -v '^#' /etc/calamares/settings.conf | grep -v '^\$'"
+    sec "INSTALATOR: moduły z settings.conf istnieją? (BRAK = instalator się wywróci)"
+    check_modules
+    sec "INSTALATOR: narzędzia wymagane przez moduły"
+    chk sfdisk parted lsblk blkid udevadm mount umount unsquashfs rsync mkfs.ext4 mkfs.btrfs mkfs.vfat mkswap grub2-install grub2-mkconfig efibootmgr dracut chroot cryptsetup
+    sec "INSTALATOR: obrazy brandingu (BRAK = Calamares: FATAL ... does not exist)"
+    for f in /etc/calamares/branding/zenit/zenit-logo.png /etc/calamares/branding/zenit/zenit-icon.png /usr/share/zenit/logo-dark.png /usr/share/icons/hicolor/256x256/apps/zenit.png; do
+        [ -s "$f" ] && printf 'ok     %s (%s B)\n' "$f" "$(wc -c < "$f")" || printf 'BRAK   %s\n' "$f"
+    done
+    run "ls -l /usr/share/calamares/branding /etc/zenit /etc/zenit/openbox"
+    run "ls /run/initramfs/live /run/rootfsbase 2>&1 | head -8"
+    sec "INSTALATOR: log Calamares (jeśli już się uruchomił)"
+    lim 40 "$SUDO tail -40 /root/.cache/Calamares/Calamares/Calamares.log"
+    lim 40 "tail -40 ~/.cache/Calamares/Calamares/Calamares.log"
+    run "ls -la /root/.cache/calamares /tmp/calamares* 2>&1 | head -8"
+}
+
+main() {
+    case "$SEC" in
+        sddm) do_sddm ;; session) do_session ;; installer) do_installer ;; system) do_system ;;
+        all)  do_system; do_sddm; do_session; do_installer ;;
+        *)    echo "użycie: zenit-diag [sddm|session|installer|system|all]" >&2; return 2 ;;
+    esac
+}
+case "$SEC" in sddm|session|installer|system|all) ;; *) echo "użycie: zenit-diag [sddm|session|installer|system|all]" >&2; exit 2 ;; esac
+main | tee "$OUT"
+echo; echo "Zapisano: $OUT   (podgląd: less -S $OUT)"
