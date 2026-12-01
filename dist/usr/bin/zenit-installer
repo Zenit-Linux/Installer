@@ -1,10 +1,3 @@
-#!/usr/bin/zsi
+#!/bin/sh
 # Uruchamia Calamares jako root, w oknie na cały ekran (reguła w rc.xml Openboxa + branding).
-import Std.Os;
-
-func withArgs($a, $b) {
-    foreach ($b as $x) { $a[] = $x; }
-    return $a;
-}
-
-exit(Os.exec("sudo", withArgs(["-n", "-E", "/usr/bin/calamares"], Os.args())));
+exec sudo -n -E /usr/bin/calamares "$@"
