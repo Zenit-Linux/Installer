@@ -1,4 +1,4 @@
-#!/usr/bin/zsi
+#!/bin/sh
 # Zenit Linux – przygotowanie systemu atomowego (root tylko do odczytu + migawki Btrfs).
 # Uruchamiany przez Calamares (shellprocess@atomic) w CHROOCIE docelowego systemu, po zainstalowaniu pakietów,
 # a przed bootloaderem. Gdy system nie jest atomowy (brak /etc/zenit/atomic) – nic nie robi.
@@ -9,107 +9,82 @@
 #   2. Tworzy katalogi nakładki i konfigurację snappera dla roota + migawkę początkową.
 #   3. /etc/default/grub: dopisuje "ro" do GRUB_CMDLINE_LINUX_DEFAULT.
 # Zmienne: ZENIT_ATOMIC_ROOT (domyślnie "/" – testy podstawiają katalog tymczasowy).
-import Std.Os;
-import Std.Path;
 
-func say($m) { echo "zenit-atomic-setup: " . $m; return null; }
+ROOT="${ZENIT_ATOMIC_ROOT:-}"
 
-func hasOpt($opts, $o) {
-    foreach (split($opts, ",") as $x) { if ($x === $o) { return true; } }
-    return false;
-}
+say() { echo "zenit-atomic-setup: $*"; }
+err() { echo "zenit-atomic-setup: $*" >&2; }
 
-func addOpt($opts, $o) {
-    if ($opts === "" || $opts === "defaults") { return "defaults," . $o; }
-    return hasOpt($opts, $o) ? $opts : $opts . "," . $o;
-}
-
-##
- * Przetwarza treść fstab: zwraca nową treść. "/" → +ro; dokłada wpis overlay dla /etc, jeśli go nie ma.
-##
-func patchFstab($text) {
-    $out = [];
-    $overlay = false;
-    foreach (split($text, "\n") as $ln) {
-        $t = trim($ln);
-        if ($t === "" || starts_with($t, "#")) { $out[] = $ln; continue; }
-        $f = [];
-        foreach (split(replace($t, "\t", " "), " ") as $p) { if ($p !== "") { $f[] = $p; } }
-        if (count($f) >= 4 && $f[1] === "/") {
-            $f[3] = addOpt($f[3], "ro");
-            $out[] = join($f, " ");
-        } else {
-            if (count($f) >= 2 && $f[1] === "/etc") { $overlay = true; }
-            $out[] = $ln;
+# Przetwarza treść fstab (stdin → stdout): "/" → +ro; dokłada wpis overlay dla /etc, jeśli go nie ma.
+patch_fstab() {
+    awk '
+    /^[[:space:]]*($|#)/ { print; next }
+    NF >= 4 && $2 == "/" {
+        opts = $4
+        if (opts == "" || opts == "defaults") { opts = "defaults,ro" }
+        else {
+            has = 0; n = split(opts, o, ",")
+            for (i = 1; i <= n; i++) if (o[i] == "ro") has = 1
+            if (!has) opts = opts ",ro"
         }
+        $4 = opts; print $0; next
     }
-    $res = join($out, "\n");
-    if (!$overlay) {
-        while (ends_with($res, "\n")) { $res = substr($res, 0, strlen($res) - 1); }
-        $res .= "\noverlay /etc overlay defaults,lowerdir=/etc,upperdir=/var/lib/overlay/etc/etc,workdir=/var/lib/overlay/etc/work,x-systemd.requires-mounts-for=/var 0 0\n";
-    } else if (!ends_with($res, "\n")) {
-        $res .= "\n";
-    }
-    return $res;
+    { if (NF >= 2 && $2 == "/etc") overlay = 1; print }
+    END {
+        if (!overlay) print "overlay /etc overlay defaults,lowerdir=/etc,upperdir=/var/lib/overlay/etc/etc,workdir=/var/lib/overlay/etc/work,x-systemd.requires-mounts-for=/var 0 0"
+    }'
 }
 
-##
- * Dopisuje "ro" do GRUB_CMDLINE_LINUX_DEFAULT (jeśli go jeszcze nie ma).
-##
-func patchGrub($text) {
-    $out = [];
-    $done = false;
-    foreach (split($text, "\n") as $ln) {
-        if (starts_with($ln, "GRUB_CMDLINE_LINUX_DEFAULT=")) {
-            $q = index_of($ln, "\"");
-            $e = $q < 0 ? -1 : index_of(substr($ln, $q + 1), "\"");
-            if ($q >= 0 && $e >= 0) {
-                $val = substr($ln, $q + 1, $e);
-                $has = false;
-                foreach (split($val, " ") as $w) { if ($w === "ro") { $has = true; } }
-                if (!$has) { $val = trim($val . " ro"); }
-                $ln = "GRUB_CMDLINE_LINUX_DEFAULT=\"" . $val . "\"";
+# Dopisuje "ro" do GRUB_CMDLINE_LINUX_DEFAULT (jeśli go jeszcze nie ma); brak wpisu → dopisuje cały.
+patch_grub() {
+    awk '
+    /^GRUB_CMDLINE_LINUX_DEFAULT=/ {
+        done = 1
+        q = index($0, "\"")
+        if (q > 0) {
+            rest = substr($0, q + 1); e = index(rest, "\"")
+            if (e > 0) {
+                val = substr(rest, 1, e - 1); has = 0; n = split(val, w, " ")
+                for (i = 1; i <= n; i++) if (w[i] == "ro") has = 1
+                if (!has) val = (val == "" ? "ro" : val " ro")
+                $0 = "GRUB_CMDLINE_LINUX_DEFAULT=\"" val "\""
             }
-            $done = true;
         }
-        $out[] = $ln;
     }
-    $res = join($out, "\n");
-    if (!$done) {
-        while (ends_with($res, "\n")) { $res = substr($res, 0, strlen($res) - 1); }
-        $res .= ($res === "" ? "" : "\n") . "GRUB_CMDLINE_LINUX_DEFAULT=\"ro\"\n";
-    }
-    return $res;
+    { print }
+    END { if (!done) print "GRUB_CMDLINE_LINUX_DEFAULT=\"ro\"" }'
 }
 
-func main() {
-    $root = Os.env("ZENIT_ATOMIC_ROOT", "");
-    if (!Os.isFile($root . "/etc/zenit/atomic")) { say("system nie jest atomowy – pomijam"); return 0; }
+if [ ! -f "$ROOT/etc/zenit/atomic" ]; then
+    say "system nie jest atomowy – pomijam"
+    exit 0
+fi
 
-    if (Os.isFile($root . "/etc/fstab")) {
-        Os.writeFile(($root . "/etc/fstab"), patchFstab(Os.readFile($root . "/etc/fstab")));
-        say("fstab: / jako ro, /etc jako overlay");
-    } else {
-        eecho("zenit-atomic-setup: brak /etc/fstab");
-        return 1;
-    }
-    Os.mkdir($root . "/var/lib/overlay/etc/etc");
-    Os.mkdir($root . "/var/lib/overlay/etc/work");
+if [ -f "$ROOT/etc/fstab" ]; then
+    tmp="$(mktemp)" || exit 1
+    patch_fstab < "$ROOT/etc/fstab" > "$tmp" && cat "$tmp" > "$ROOT/etc/fstab"
+    rm -f "$tmp"
+    say "fstab: / jako ro, /etc jako overlay"
+else
+    err "brak /etc/fstab"
+    exit 1
+fi
+mkdir -p "$ROOT/var/lib/overlay/etc/etc" "$ROOT/var/lib/overlay/etc/work"
 
-    $grub = Os.isFile($root . "/etc/default/grub") ? Os.readFile($root . "/etc/default/grub") : "";
-    Os.mkdir($root . "/etc/default");
-    Os.writeFile(($root . "/etc/default/grub"), patchGrub($grub));
+mkdir -p "$ROOT/etc/default"
+tmp="$(mktemp)" || exit 1
+if [ -f "$ROOT/etc/default/grub" ]; then patch_grub < "$ROOT/etc/default/grub" > "$tmp"; else patch_grub < /dev/null > "$tmp"; fi
+cat "$tmp" > "$ROOT/etc/default/grub"
+rm -f "$tmp"
 
-    if ($root === "" && Os.which("snapper") !== null) {
-        Os.run("snapper", ["--no-dbus", "-c", "root", "create-config", "/"]);
-        $rc = Os.exec("snapper", ["--no-dbus", "-c", "root", "create", "-t", "single", "-d", "Zenit: stan początkowy"]);
-        if ($rc !== 0) { eecho("zenit-atomic-setup: ostrzeżenie – nie udało się utworzyć migawki początkowej"); }
-    } else if ($root === "") {
-        eecho("zenit-atomic-setup: brak snappera – migawki wyłączone (zainstaluj pakiet snapper)");
-    }
-    Os.writeFile(($root . "/etc/zenit/atomic.conf"), "# zarządzane przez zenit-atomic-setup\nATOMIC_READY=\"true\"\n");
-    say("gotowe");
-    return 0;
-}
+if [ -z "$ROOT" ] && command -v snapper >/dev/null 2>&1; then
+    snapper --no-dbus -c root create-config / >/dev/null 2>&1
+    snapper --no-dbus -c root create -t single -d "Zenit: stan początkowy" \
+        || err "ostrzeżenie – nie udało się utworzyć migawki początkowej"
+elif [ -z "$ROOT" ]; then
+    err "brak snappera – migawki wyłączone (zainstaluj pakiet snapper)"
+fi
 
-exit(main());
+printf '# zarządzane przez zenit-atomic-setup\nATOMIC_READY="true"\n' > "$ROOT/etc/zenit/atomic.conf"
+say "gotowe"
+exit 0
