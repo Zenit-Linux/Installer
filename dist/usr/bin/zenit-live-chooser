@@ -28,8 +28,11 @@ if command -v zenity >/dev/null 2>&1; then
     [ -n "$live" ] && set -- "$@" --extra-button "Wypróbuj (tryb live)"
     command -v nm-connection-editor >/dev/null 2>&1 && set -- "$@" --extra-button "Sieć / Wi-Fi"
     set -- "$@" --extra-button "Uruchom ponownie" --extra-button "Wyłącz"
-    out="$(zenity "$@" 2>/dev/null)"
-    if [ $? -eq 0 ]; then echo install; exit 0; fi
+    # stderr zenity celowo NIE jest wyrzucany: trafia do logu sesji (/tmp/zenit-installer-session.log) — diagnostyka
+    out="$(zenity "$@")"
+    rc=$?
+    echo "zenit-live-chooser: zenity rc=$rc out='$out'" >&2
+    if [ $rc -eq 0 ]; then echo install; exit 0; fi
     case "$out" in
         "Wypróbuj (tryb live)") echo live ;;
         "Uruchom ponownie")     echo reboot ;;
