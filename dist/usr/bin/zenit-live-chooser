@@ -1,87 +1,67 @@
-#!/usr/bin/zsi
-# Zenit Linux – pełnoekranowy ekran startowy live: Instalacja / Tryb live.
-# Na stdout wypisuje: install | live | reboot | poweroff.  Wymaga zenity (domyślnie, jest w repozytoriach openSUSE) albo yad (jeśli zainstalowany).
+#!/bin/sh
+# Zenit Linux – ekran startowy live: Instalacja / Tryb live.
+# Na stdout wypisuje: install | live | reboot | poweroff | (pusty wynik = pokaż ekran ponownie).
+# Wymaga zenity (domyślnie, jest w repozytoriach openSUSE) albo yad (jeśli zainstalowany).
 # Okno ma tytuł "zenit-live-chooser" – dopasowuje je reguła w /etc/zenit/openbox/rc.xml.
-import Std.Os;
+conf="${ZENIT_DISTRO_CONF:-/etc/zenit/distro.conf}"
 
-func readDistroConf($path = "/etc/zenit/distro.conf") {
-    $conf = [];
-    if (!Os.isFile($path)) { return $conf; }
-    foreach (Os.readLines($path) as $raw) {
-        $ln = trim($raw);
-        $eq = index_of($ln, "=");
-        if ($ln === "" || starts_with($ln, "#") || $eq <= 0) { continue; }
-        $val = trim(substr($ln, $eq + 1));
-        if (strlen($val) > 0 && substr($val, 0, 1) === "\"") { $val = substr($val, 1); }
-        if (strlen($val) > 0 && substr($val, strlen($val) - 1, 1) === "\"") { $val = substr($val, 0, strlen($val) - 1); }
-        $conf[substr($ln, 0, $eq)] = $val;
-    }
-    return $conf;
+# wartość NAZWA="wartość" z /etc/zenit/distro.conf (puste, gdy brak)
+getconf() {
+    [ -f "$conf" ] || return 0
+    sed -n "s/^$1=//p" "$conf" | head -n 1 | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//'
 }
 
-# okno wyboru przez zenity: „Zainstaluj" = przycisk OK (kod 0), pozostałe to extra-button (zenity wypisuje etykietę, kod 1);
-# Esc / „Odśwież" = kod 1 bez etykiety → ekran pojawi się ponownie (nigdy nie wyłącza komputera przypadkiem)
-func chooseZenity($name, $hasLive) {
-    $text = "<span size='xx-large' weight='bold' foreground='#D4A93A'>" . $name . "</span>\n\n<span foreground='#A99C74'>Co chcesz zrobić?</span>";
-    $args = ["--question", "--title", "zenit-live-chooser", "--no-wrap", "--text", $text,
-             "--ok-label", "Zainstaluj", "--cancel-label", "Odśwież"];
-    if ($hasLive) { $args[] = "--extra-button"; $args[] = "Wypróbuj (tryb live)"; }
-    if (Os.which("nm-connection-editor") !== null) { $args[] = "--extra-button"; $args[] = "Sieć / Wi-Fi"; }
-    $args[] = "--extra-button"; $args[] = "Uruchom ponownie";
-    $args[] = "--extra-button"; $args[] = "Wyłącz";
-    $r = Os.run("zenity", $args);
-    if ($r["status"] === 0) { return "install"; }
-    $label = trim($r["stdout"]);
-    if ($label === "Wypróbuj (tryb live)") { return "live"; }
-    if ($label === "Uruchom ponownie") { return "reboot"; }
-    if ($label === "Wyłącz") { return "poweroff"; }
-    if ($label === "Sieć / Wi-Fi") { try { Os.run("nm-connection-editor"); } catch (Exception $e) { } }
-    return "";
-}
+name="$(getconf DISTRO_NAME)"
+[ -n "$name" ] || name="Zenit Linux"
+# „Wypróbuj" tylko, gdy w obrazie jest środowisko do trybu live (LIVE_SESSION_FILE; pusty w trybie fullscreen bez DE)
+live="$(getconf LIVE_SESSION_FILE)"
+safe="$(printf '%s' "$name" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
 
-func main() {
-    $logo = "/usr/share/zenit/logo-dark.png";
-    $name = readDistroConf()["DISTRO_NAME"] ?? "Zenit Linux";
-    # „Wypróbuj" tylko, gdy w obrazie jest środowisko do trybu live (LIVE_SESSION_FILE; pusty w trybie fullscreen bez DE)
-    $hasLive = (readDistroConf()["LIVE_SESSION_FILE"] ?? "") !== "";
+# 1) zenity: „Zainstaluj" = przycisk OK (kod 0), pozostałe to extra-button (zenity wypisuje etykietę, kod 1);
+#    Esc / „Odśwież" = kod 1 bez etykiety → pusty wynik, ekran pojawi się ponownie (nigdy nie wyłącza komputera przypadkiem)
+if command -v zenity >/dev/null 2>&1; then
+    text="<span size='xx-large' weight='bold' foreground='#D4A93A'>${safe}</span>
 
-    # 1) zenity (pakiet `zenity` — w repozytoriach openSUSE, w przeciwieństwie do `yad`)
-    if (Os.which("zenity") !== null) {
-        $choice = "";
-        try { $choice = chooseZenity($name, $hasLive); }
-        catch (Exception $e) { eecho("zenit-live-chooser: błąd zenity (" . $e->getMessage() . ")"); }
-        echo $choice;
-        return 0;
-    }
+<span foreground='#A99C74'>Co chcesz zrobić?</span>"
+    set -- --question --title zenit-live-chooser --no-wrap --text "$text" \
+           --ok-label "Zainstaluj" --cancel-label "Odśwież"
+    [ -n "$live" ] && set -- "$@" --extra-button "Wypróbuj (tryb live)"
+    command -v nm-connection-editor >/dev/null 2>&1 && set -- "$@" --extra-button "Sieć / Wi-Fi"
+    set -- "$@" --extra-button "Uruchom ponownie" --extra-button "Wyłącz"
+    out="$(zenity "$@" 2>/dev/null)"
+    if [ $? -eq 0 ]; then echo install; exit 0; fi
+    case "$out" in
+        "Wypróbuj (tryb live)") echo live ;;
+        "Uruchom ponownie")     echo reboot ;;
+        "Wyłącz")               echo poweroff ;;
+        "Sieć / Wi-Fi")         nm-connection-editor >/dev/null 2>&1; echo ;;
+        *)                      echo ;;
+    esac
+    exit 0
+fi
 
-    # 2) yad (jeśli ktoś go doinstalował)
-    $args = [
-        "--title", "zenit-live-chooser",
-        "--fullscreen", "--center", "--no-escape",
-        "--text-align", "center", "--buttons-layout", "center",
-        "--text", "<span size='xx-large' weight='bold' foreground='#D4A93A'>" . $name . "</span>\n<span foreground='#A99C74'>Co chcesz zrobić?</span>",
-        "--button", "Zainstaluj:10"
-    ];
-    if ($hasLive) {
-        $args[] = "--button";
-        $args[] = "Wypróbuj (tryb live):20";
-    }
-    if (Os.which("nm-connection-editor") !== null) {
-        $args[] = "--button";
-        $args[] = "Sieć / Wi-Fi:nm-connection-editor";
-    }
-    $args[] = "--button"; $args[] = "Uruchom ponownie:30";
-    $args[] = "--button"; $args[] = "Wyłącz:40";
-    if (Os.isFile($logo)) { $args[] = "--image"; $args[] = $logo; $args[] = "--image-on-top"; }
+# 2) yad (jeśli ktoś go doinstalował)
+if command -v yad >/dev/null 2>&1; then
+    set -- --title zenit-live-chooser --fullscreen --center --no-escape \
+           --text-align center --buttons-layout center \
+           --text "<span size='xx-large' weight='bold' foreground='#D4A93A'>${safe}</span>
+<span foreground='#A99C74'>Co chcesz zrobić?</span>" \
+           --button "Zainstaluj:10"
+    [ -n "$live" ] && set -- "$@" --button "Wypróbuj (tryb live):20"
+    command -v nm-connection-editor >/dev/null 2>&1 && set -- "$@" --button "Sieć / Wi-Fi:nm-connection-editor"
+    set -- "$@" --button "Uruchom ponownie:30" --button "Wyłącz:40"
+    [ -f /usr/share/zenit/logo-dark.png ] && set -- "$@" --image /usr/share/zenit/logo-dark.png --image-on-top
+    yad "$@" >/dev/null 2>&1
+    case $? in
+        10) echo install ;;
+        20) echo live ;;
+        30) echo reboot ;;
+        40) echo poweroff ;;
+        *)  echo ;;
+    esac
+    exit 0
+fi
 
-    $rc = -1;
-    try { $rc = Os.run("yad", $args)["status"]; }
-    catch (Exception $e) { eecho("zenit-live-chooser: brak zenity i yad (" . $e->getMessage() . ")"); }
-
-    $map = [10 => "install", 20 => "live", 30 => "reboot", 40 => "poweroff"];
-    $out = $map[$rc] ?? "";
-    echo $out;
-    return 0;
-}
-
-exit(main());
+echo "zenit-live-chooser: brak zenity i yad" >&2
+echo
+exit 0
