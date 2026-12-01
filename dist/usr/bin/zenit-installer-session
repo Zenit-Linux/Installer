@@ -1,47 +1,44 @@
-#!/usr/bin/zsi
+#!/bin/sh
 # Zenit Linux – sesja instalatora: Openbox + pełnoekranowy ekran startowy.
 # Uruchamiana przez display manager (autologin) z /usr/share/xsessions/zenit-installer.desktop.
-import Std.Os;
+#
+# Celowo zwykły skrypt sh (nie Z#): to najważniejszy i najbardziej wrażliwy element obrazu — zależy tylko od powłoki,
+# nie od zsi/zsc/LLVM ani od runtime Z#. Wszystko zapisuje w /tmp/zenit-installer-session.log (diagnostyka: gdy sesja
+# kończy się od razu, SDDM wraca do ekranu logowania i nie zostaje żaden inny ślad).
+BIN="${ZENIT_BIN:-/usr/bin}"
+LOG="${ZENIT_SESSION_LOG:-/tmp/zenit-installer-session.log}"
+exec >>"$LOG" 2>&1
+echo "== $(date '+%F %T') start sesji: user=$(id -un) DISPLAY=${DISPLAY:-} XAUTHORITY=${XAUTHORITY:-} PATH=$PATH"
 
-# uruchamia program, ignoruje błędy i brak programu (odpowiednik `cmd 2>/dev/null`)
-func quiet($cmd, $args = []) {
-    try { Os.run($cmd, $args); } catch (Exception $e) { }
-    return null;
-}
+export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Openbox
 
-func main() {
-    Os.setEnv("XDG_SESSION_TYPE", "x11");
-    Os.setEnv("XDG_CURRENT_DESKTOP", "Openbox");
+xsetroot -solid '#0F0D08' || echo "uwaga: xsetroot niedostępny/nie powiódł się"
+xset s off -dpms || echo "uwaga: xset niedostępny/nie powiódł się"
 
-    quiet("xsetroot", ["-solid", "#0F0D08"]);
-    quiet("xset", ["s", "off", "-dpms"]);
-    # Openbox w tle (wyjście i stdin odpięte, żeby nie blokować rodzica)
-    Os.shell("openbox --config-file /etc/zenit/openbox/rc.xml >/dev/null 2>&1 </dev/null &");
-    System.sleep(1000);
+if command -v openbox >/dev/null 2>&1; then
+    openbox --config-file /etc/zenit/openbox/rc.xml </dev/null &
+else
+    echo "BŁĄD: brak openbox — okna nie będą miały menedżera"
+fi
+sleep 1
 
-    $fails = 0;
-    while (true) {
-        $choice = "";
-        try { $choice = trim(Os.run("/usr/bin/zenit-live-chooser")["stdout"]); } catch (Exception $e) { $choice = ""; }
-        if ($choice === "install") {
-            $fails = 0;
-            Os.exec("/usr/bin/zenit-installer");
-        } else if ($choice === "live") {
-            Os.exec("/usr/bin/zenit-live-switch", ["live"]);
-            System.sleep(60000);
-        } else if ($choice === "reboot") {
-            Os.exec("systemctl", ["reboot"]);
-            System.sleep(60000);
-        } else if ($choice === "poweroff") {
-            Os.exec("systemctl", ["poweroff"]);
-            System.sleep(60000);
-        } else {
-            $fails++;
-            if ($fails >= 5) { break; }
-            System.sleep(1000);
-        }
-    }
-    return 1;
-}
-
-exit(main());
+# gdy ekran wyboru nie działa (np. brak zenity), nie wracamy do ekranu logowania, tylko uruchamiamy instalator
+fails=0
+while :; do
+    choice=$("$BIN/zenit-live-chooser") || choice=""
+    echo "wybór: '${choice}'"
+    case "$choice" in
+        install)  exec "$BIN/zenit-installer" ;;
+        live)     "$BIN/zenit-live-switch" live; sleep 60 ;;
+        reboot)   systemctl reboot; sleep 60 ;;
+        poweroff) systemctl poweroff; sleep 60 ;;
+        *)
+            fails=$((fails + 1))
+            if [ "$fails" -ge 5 ]; then
+                echo "ekran wyboru nie zwrócił wyniku ${fails}x — uruchamiam instalator bezpośrednio"
+                exec "$BIN/zenit-installer"
+            fi
+            sleep 1
+            ;;
+    esac
+done
