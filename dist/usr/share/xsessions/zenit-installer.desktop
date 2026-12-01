@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Zenit Installer
 Comment=Pełnoekranowy instalator Zenit Linux (Openbox)
-Exec=/bin/sh -c "exec /usr/bin/zenit-installer-session >>/tmp/zenit-installer-session.log 2>&1"
+Exec=/usr/bin/zenit-installer-session
 TryExec=/usr/bin/zenit-installer-session
 Type=Application
 DesktopNames=Openbox
