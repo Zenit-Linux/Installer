@@ -29,6 +29,12 @@ user="$(getconf LIVE_USER)"
 [ -n "$user" ] || user="liveuser"
 dir="${ZENIT_SDDM_DIR:-/etc/sddm.conf.d}"
 mkdir -p "$dir"
+# /etc/sddm.conf ma NAJWYŻSZY priorytet (wygrywa z drop-inami z sddm.conf.d) — usuwamy z niego sekcję [Autologin],
+# żeby nasz wybór sesji zawsze obowiązywał.
+main="${ZENIT_SDDM_MAIN:-/etc/sddm.conf}"
+if [ -f "$main" ] && grep -q '^\[Autologin\]' "$main"; then
+    sed -i '/^\[Autologin\]/,/^\[/{/^\[Autologin\]/d;/^\[/!d}' "$main"
+fi
 printf '[Autologin]\nUser=%s\nSession=%s\nRelogin=false\n' "$user" "$session" > "$dir/zzz-zenit-switch.conf"
 
 # Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
