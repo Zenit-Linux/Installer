@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+# Testy modułu Calamares zenitdesktopjob (dist/etc/calamares/modules/zenitdesktopjob/main.py) bez Calamaresa.
+#
+#   python3 tests/test_bridge.py
+#   ZZC=/ścieżka/zzc ZS_HOME=/ścieżka/Z-Sharp python3 tests/test_bridge.py    # dodatkowo test zenit-atomic-setup
+#
+# Podstawia atrapę `chroot` (zapisuje wywołania) i sprawdza logikę instalacji środowisk.
+import importlib.util, json, os, shutil, stat, subprocess, sys, tempfile, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MOD = os.path.join(ROOT, "dist/etc/calamares/modules/zenitdesktopjob")
+
+
+def load_bridge(path):
+    spec = importlib.util.spec_from_file_location("zenit_bridge", os.path.join(path, "main.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class ModuleFiles(unittest.TestCase):
+    def test_module_desc_interface(self):
+        desc = open(os.path.join(MOD, "module.desc"), encoding="utf-8").read()
+        self.assertIn('interface: "python"', desc)
+        self.assertIn('script:    "main.py"', desc)
+        self.assertTrue(os.path.isfile(os.path.join(MOD, "desktops.json")))
+        json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
+
+    def test_every_desktop_has_preview_png(self):
+        cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
+        prev = os.path.join(ROOT, "dist/etc/calamares/branding/zenit/previews")
+        for d in cat["desktops"]:
+            p = os.path.join(prev, d["id"] + ".png")
+            self.assertTrue(os.path.isfile(p), p)
+            self.assertEqual(open(p, "rb").read(8), b"\x89PNG\r\n\x1a\n", p)
+
+    def test_settings_sequence_modules_are_loadable(self):
+        """Każdy moduł z sequence: to wbudowany moduł Calamaresa albo własny z module.desc (interfejs qtplugin|python|process).
+        Własny moduł QML (interface: qtquick) Calamares odrzuca – to był powód „Calamares nie mógł wczytać modułów”."""
+        cal = os.path.join(ROOT, "dist/etc/calamares")
+        settings = open(os.path.join(cal, "settings.conf"), encoding="utf-8").read()
+        search = [l for l in settings.splitlines() if l.startswith("modules-search:")][0]
+        self.assertIn("/etc/calamares/modules", search)
+        builtin = {"welcome", "locale", "keyboard", "partition", "users", "summary", "finished", "mount", "unpackfs",
+                   "machineid", "fstab", "networkcfg", "hwclock", "packages", "services-systemd", "removeuser", "umount",
+                   "bootloader", "packagechooser", "shellprocess"}
+        instances = {}
+        cur = None
+        for l in settings.splitlines():
+            if l.startswith("- id:"):
+                cur = l.split(":", 1)[1].strip()
+            elif cur and l.strip().startswith("module:"):
+                instances[cur] = l.split(":", 1)[1].strip()
+                cur = None
+        seq = settings[settings.index("sequence:"):settings.index("branding:")]
+        mods = [l.strip()[2:].split("#")[0].strip() for l in seq.splitlines() if l.strip().startswith("- ") and ":" not in l.split("#")[0]]
+        self.assertTrue(mods)
+        for m in mods:
+            name, _, inst = m.partition("@")
+            if inst:
+                self.assertIn(inst, instances, m)
+                name = instances[inst]
+            if name in builtin:
+                continue
+            desc = os.path.join(cal, "modules", name, "module.desc")
+            self.assertTrue(os.path.isfile(desc), "brak modułu " + name)
+            text = open(desc, encoding="utf-8").read()
+            iface = [l.split(":", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith("interface:")][0]
+            self.assertIn(iface, ("qtplugin", "python", "process"), name)
+
+    def test_packagechooser_config(self):
+        cal = os.path.join(ROOT, "dist/etc/calamares")
+        conf = json.loads(open(os.path.join(cal, "modules/packagechooser_zenitdesktop.conf"), encoding="utf-8").read().split("---", 1)[1].split("\n", 2)[2])
+        self.assertEqual(conf["method"], "legacy")
+        self.assertEqual(conf["mode"], "requiredmultiple")
+        ids = [i["id"] for i in conf["items"]]
+        cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))["desktops"]
+        self.assertEqual(ids, [d["id"] for d in cat if not d.get("placeholder")])
+        for i in conf["items"]:
+            self.assertTrue(os.path.isfile(os.path.join(cal, "branding/zenit", i["screenshot"])), i["screenshot"])
+
+    def test_no_zsharp_leftovers(self):
+        self.assertFalse(os.path.exists(os.path.join(MOD, "main.zsharp")))
+        src = open(os.path.join(MOD, "main.py"), encoding="utf-8").read()
+        for forbidden in ("main.zsharp", "zsi", "zzc", "ZENIT_Z_RUNNER", "zenitdesktopjob.bin"):
+            self.assertNotIn(forbidden, src)
+
+
+class BridgeRun(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="zbridge-")
+        cls.mod = os.path.join(cls.tmp, "mod")
+        shutil.copytree(MOD, cls.mod)
+        os.makedirs(os.path.join(cls.tmp, "bin"))
+        cls.log = os.path.join(cls.tmp, "chroot.log")
+        fake = os.path.join(cls.tmp, "bin", "chroot")
+        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit ${FAKE_RC:-0}\n' % cls.log)
+        os.chmod(fake, 0o755)
+        cls.bridge = load_bridge(cls.mod)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        open(self.log, "w").close()
+        self.root = tempfile.mkdtemp(prefix="root-", dir=self.tmp)
+        os.makedirs(self.root + "/etc")
+        os.environ["PATH"] = os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"].replace(os.path.join(self.tmp, "bin") + os.pathsep, "")
+        os.environ.pop("FAKE_RC", None)
+
+    def calls(self):
+        return open(self.log).read().splitlines()
+
+    def test_install_two_desktops(self):
+        prog = []
+        err = self.bridge.execute(self.root, "plasma,xfce", prog.append)
+        self.assertIsNone(err)
+        self.assertEqual(prog[-1], 1.0)
+        self.assertEqual(prog, sorted(prog))
+        c = "\n".join(self.calls())
+        self.assertIn("pattern:kde_plasma", c)
+        self.assertIn("pattern:xfce_basic", c)
+        self.assertIn("sddm", c)
+        self.assertIn("systemctl enable display-manager.service", c)
+        self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-2:], ["plasma", "xfce"])
+        self.assertIn('DISPLAYMANAGER="sddm"', open(self.root + "/etc/sysconfig/displaymanager").read())
+
+    def test_zenitd_enables_via_zenitctl(self):
+        os.makedirs(self.root + "/usr/lib/zenit")
+        open(self.root + "/usr/lib/zenit/zenitd", "w").close()
+        os.makedirs(self.root + "/usr/bin")
+        open(self.root + "/usr/bin/zenitctl", "w").close()
+        self.assertIsNone(self.bridge.execute(self.root, "plasma"))
+        self.assertTrue(any("zenitctl enable sddm.service" in l for l in self.calls()))
+        self.assertFalse(any("systemctl enable" in l for l in self.calls()))
+
+    def test_unknown_desktop_is_error(self):
+        err = self.bridge.execute(self.root, "nie-ma-takiego")
+        self.assertIsNotNone(err)
+        self.assertIn("środowisk", err[0].lower() + err[1].lower())
+
+    def test_placeholder_skipped(self):
+        err = self.bridge.execute(self.root, "blue")
+        self.assertIsNotNone(err)
+
+    def test_no_root(self):
+        self.assertIsNotNone(self.bridge.execute("", "plasma"))
+
+    def test_empty_selection_defaults_to_plasma(self):
+        self.assertIsNone(self.bridge.execute(self.root, ""))
+        self.assertIn("pattern:kde_plasma", "\n".join(self.calls()))
+
+    def test_base_filter_from_distro_conf(self):
+        conf = os.path.join(self.tmp, "distro.conf")
+        open(conf, "w").write('# komentarz\nBASE="leap"\nDISTRO_NAME="Zenit Linux"\n')
+        old = self.bridge.DISTRO_CONF
+        self.bridge.DISTRO_CONF = conf
+        try:
+            self.assertEqual(self.bridge.read_distro_conf(conf), {"BASE": "leap", "DISTRO_NAME": "Zenit Linux"})
+            err = self.bridge.execute(self.root, "wayfire")          # tylko tumbleweed/slowroll
+            self.assertIsNotNone(err)
+            self.assertIsNone(self.bridge.execute(self.root, "wayfire,xfce"))   # wayfire pominięty, xfce zainstalowane
+            self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-1], "xfce")
+        finally:
+            self.bridge.DISTRO_CONF = old
+
+    def test_first_desktop_zypper_failure_is_error(self):
+        os.environ["FAKE_RC"] = "5"
+        err = self.bridge.execute(self.root, "plasma")
+        self.assertIsNotNone(err)
+        self.assertIn("5", err[1])
+
+    def test_zypper_info_codes_are_success(self):
+        os.environ["FAKE_RC"] = "102"
+        self.assertIsNone(self.bridge.execute(self.root, "plasma"))
+
+    def test_run_reads_packagechooser_key(self):
+        import types
+        gs = {"rootMountPoint": self.root, "packagechooser_zenitdesktop": "xfce,plasma"}
+        prog = []
+        fake = types.SimpleNamespace(
+            globalstorage=types.SimpleNamespace(contains=lambda k: k in gs, value=lambda k: gs[k]),
+            job=types.SimpleNamespace(setprogress=prog.append),
+            utils=types.SimpleNamespace(debug=lambda m: None, warning=lambda m: None))
+        old = self.bridge.libcalamares
+        self.bridge.libcalamares = fake
+        try:
+            self.assertIsNone(self.bridge.run())
+        finally:
+            self.bridge.libcalamares = old
+        self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-2:], ["xfce", "plasma"])
+        self.assertEqual(prog[-1], 1.0)
+
+    def test_gnome_uses_gdm(self):
+        self.assertIsNone(self.bridge.execute(self.root, "gnome"))
+        self.assertIn('DISPLAYMANAGER="gdm"', open(self.root + "/etc/sysconfig/displaymanager").read())
+
+
+@unittest.skipUnless(os.environ.get("ZZC") and os.environ.get("ZS_HOME"), "ustaw ZZC i ZS_HOME")
+class AtomicSetup(unittest.TestCase):
+    """zenit-atomic-setup na atrapie roota (ZENIT_ATOMIC_ROOT): fstab, grub, idempotencja, no-op bez markera."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="zatomic-")
+        src = os.path.join(cls.tmp, "zas.zsharp")
+        shutil.copy(os.path.join(ROOT, "dist/usr/bin/zenit-atomic-setup"), src)
+        cls.bin = os.path.join(cls.tmp, "zas")
+        r = subprocess.run([os.environ["ZZC"], src, "-o", cls.bin], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def mkroot(self, atomic=True):
+        root = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(root + "/etc/zenit"); os.makedirs(root + "/etc/default")
+        with open(root + "/etc/fstab", "w") as f:
+            f.write("UUID=a / btrfs defaults,subvol=/@ 0 0\nUUID=a /var btrfs defaults,subvol=/@/var 0 0\n")
+        with open(root + "/etc/default/grub", "w") as f:
+            f.write('GRUB_CMDLINE_LINUX_DEFAULT="quiet"\n')
+        if atomic:
+            open(root + "/etc/zenit/atomic", "w").close()
+        return root
+
+    def run_setup(self, root):
+        return subprocess.run([self.bin], env=dict(os.environ, ZENIT_ATOMIC_ROOT=root), capture_output=True, text=True)
+
+    def test_patches_and_is_idempotent(self):
+        root = self.mkroot()
+        for _ in range(2):
+            self.assertEqual(self.run_setup(root).returncode, 0)
+        fstab = open(root + "/etc/fstab").read()
+        self.assertIn("/ btrfs defaults,subvol=/@,ro 0 0", fstab)
+        self.assertEqual(fstab.count("overlay /etc overlay"), 1)
+        self.assertEqual(fstab.count(",ro "), 1)
+        self.assertEqual(open(root + "/etc/default/grub").read().count(" ro"), 1)
+        self.assertTrue(os.path.isdir(root + "/var/lib/overlay/etc/work"))
+        self.assertIn("ATOMIC_READY", open(root + "/etc/zenit/atomic.conf").read())
+
+    def test_noop_when_not_atomic(self):
+        root = self.mkroot(atomic=False)
+        r = self.run_setup(root)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("ro", open(root + "/etc/fstab").read().split("subvol=/@")[1].split()[0])
+        self.assertFalse(os.path.exists(root + "/etc/zenit/atomic.conf"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
