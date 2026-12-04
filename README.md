@@ -11,7 +11,7 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Katalog **23 środowisk** (pakiety, sesja, DM, opis, podgląd) | `data/desktops.yaml` |
 | Konfiguracja Calamares (zypper, GRUB2, dracut, btrfs) | `rootfs/etc/calamares/` |
 | Motyw: QSS, slideshow, pełny ekran | `rootfs/etc/calamares/branding/zenit/` |
-| Ekran wyboru środowisk z **podglądem** (QML) | `modules/zenitdesktop/` |
+| Ekran wyboru środowisk z **podglądem** (wbudowany `packagechooser`) | `modules/packagechooser_zenitdesktop.conf`, `branding/zenit/previews/` |
 | Instalacja wybranych środowisk + display manager: moduł w **Pythonie** (`main.py`) | `dist/etc/calamares/modules/zenitdesktopjob/` |
 | Sesja Openbox na cały ekran + ekran startowy Instalacja/Live | `rootfs/usr/bin/zenit-*`, `rootfs/etc/zenit/openbox/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
@@ -38,12 +38,17 @@ w `assets/zenit-logo.png`, i uruchom `./build.sh swoj.conf`. Środowiska niedost
 
 ## Wybór środowisk
 
-Ekran `zenitdesktop`: siatka kart z podglądem, klik = zaznacz (można kilka), pierwsze = domyślne (★).
-Zapis do Global Storage (`zenit_desktops`), a `zenitdesktopjob` instaluje przez `zypper`
-(wzorce `pattern:` lub listy pakietów), dobiera wspólne pakiety X11/Wayland i ustawia display manager
-(SDDM; GDM dla GNOME jako domyślnego). **Blue Environment** to placeholder – widoczny, ale niewybieralny.
+Ekran wyboru to `packagechooser@zenitdesktop` – wbudowany moduł Calamaresa (lista z opisem i podglądem, wybór wielokrotny).
+Calamares nie ładuje własnych modułów QML (interfejsy modułów: tylko `qtplugin`, `python`, `process`), dlatego nie ma tu własnego `.qml`.
+Konfigurację (`modules/packagechooser_zenitdesktop.conf`) generuje `tools/gen_packagechooser.py` (albo zlb) z katalogu środowisk –
+bez placeholderów (np. **Blue Environment**) i bez środowisk niedostępnych w bazie. Wybór ląduje w Global Storage
+(`packagechooser_zenitdesktop`, id po przecinku; pierwsze = domyślne), a `zenitdesktopjob` instaluje przez `zypper`
+(wzorce `pattern:` lub listy pakietów), dobiera wspólne pakiety X11/Wayland i ustawia display manager (SDDM; GDM dla GNOME jako domyślnego).
 
-**Prawdziwe zrzuty ekranu:** wrzuć `assets/previews/<id>.png` (np. `plasma.png`, 640×400) – przy `build.sh`
+Podglądy to makiety 640×400 w `dist/etc/calamares/branding/zenit/previews/<id>.png` (packagechooser szuka zrzutów m.in. w katalogu
+brandingu); generuje je `python3 tools/make_previews.py <desktops.json|desktops.yaml> <katalog>` (wymaga Pillow).
+
+**Prawdziwe zrzuty ekranu:** wrzuć `assets/previews/<id>.png` (np. `plasma.png`, 640×400) – przy buildzie
 zastąpią wygenerowane makiety.
 
 ## Wymagane pakiety w obrazie live
@@ -54,7 +59,7 @@ zastąpią wygenerowane makiety.
 ## Moduł `zenitdesktopjob` (Python w Calamares)
 
 Moduł typu *job* z interfejsem `python` (`module.desc` → `main.py`); nie wymaga żadnego dodatkowego interpretera ani binarki.
-`main.py` bierze z Global Storage `rootMountPoint` i `zenit_desktops` (id środowisk rozdzielone przecinkami, pierwsze = domyślne),
+`main.py` bierze z Global Storage `rootMountPoint` i `packagechooser_zenitdesktop` (awaryjnie `zenit_desktops`; id środowisk rozdzielone przecinkami, pierwsze = domyślne),
 wczytuje katalog środowisk z `desktops.json` obok skryptu (`data/desktops.yaml` → JSON; w `dist/` jest już wygenerowany)
 i w chroocie docelowego systemu: odświeża repozytoria (`zypper refresh`), instaluje pakiety wspólne X11/Wayland, pakiety wybranych
 środowisk oraz display manager, ustawia go (`update-alternatives`, `/etc/sysconfig/displaymanager`, włączenie usługi) i zapisuje wybór do
