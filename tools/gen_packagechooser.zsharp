@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Zenit Linux – generuje konfigurację wbudowanego modułu Calamares „packagechooser” (ekran wyboru środowisk).
+
+    python3 tools/gen_packagechooser.py <desktops.json|desktops.yaml> <baza> <packagechooser_zenitdesktop.conf>
+
+Własnych modułów QML Calamares nie ładuje (interfejsy: tylko qtplugin | python | process), dlatego wybór środowisk to
+standardowy packagechooser: kafelki z opisem i zrzutem (branding/zenit/previews/<id>.png), wybór wielokrotny.
+Wynik trafia do Global Storage jako `packagechooser_zenitdesktop` (id po przecinku); czyta go zenitdesktopjob.
+Pomijane są placeholdery i środowiska niedostępne w podanej bazie. Wyjście to JSON (poprawny YAML 1.2).
+"""
+import json
+import sys
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        if path.endswith((".yaml", ".yml")):
+            import yaml
+            return yaml.safe_load(f)
+        return json.load(f)
+
+
+def build(cat, base):
+    items = []
+    for d in cat["desktops"]:
+        if d.get("placeholder"):
+            continue
+        bases = d.get("bases")
+        if bases and base not in bases:
+            continue
+        desc = d.get("desc", "")
+        if d.get("type"):
+            desc = (desc + " " if desc else "") + "[" + d["type"] + "]"
+        items.append({"id": d["id"], "name": d.get("name", d["id"]), "description": desc,
+                      "screenshot": "previews/%s.png" % d["id"]})
+    return {
+        "mode": "requiredmultiple",
+        "method": "legacy",
+        "labels": {"step": "Środowisko graficzne"},
+        "default": items[0]["id"] if items else "",
+        "items": items,
+    }
+
+
+def main(argv):
+    if len(argv) != 4:
+        print(__doc__)
+        return 2
+    out = build(load(argv[1]), argv[2])
+    with open(argv[3], "w", encoding="utf-8") as f:
+        f.write("---\n# WYGENEROWANE (tools/gen_packagechooser.py / zlb) dla bazy %s — nie edytuj ręcznie\n" % argv[2])
+        f.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+    print("   packagechooser: %d środowisk" % len(out["items"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
