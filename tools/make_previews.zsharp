@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Zenit Linux – generator makiet podglądów środowisk (placeholdery 640x400 PNG).
+
+    python3 tools/make_previews.py <desktops.yaml|desktops.json> <katalog_wyjściowy>
+
+Dla każdego środowiska z katalogu powstaje <katalog_wyjściowy>/<id>.png: gradient tapety, makieta układu
+(preview.layout: panel-bottom | top-bottom | top-dock | gnome | minimal | tiling [+ bar: top|bottom]),
+kolor akcentu (preview.accent) i nazwa środowiska. Prawdziwe zrzuty ekranu (assets/previews/<id>.png)
+mają pierwszeństwo – build.zsharp kopiuje je po wygenerowaniu makiet.
+Wymaga Pillow; plik .yaml wymaga dodatkowo PyYAML.
+"""
+import json
+import os
+import sys
+
+from PIL import Image, ImageDraw, ImageFont
+
+W, H, S = 640, 400, 2          # rozmiar docelowy i współczynnik supersamplingu (antyaliasing)
+FONT_DIRS = ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts/TTF")
+
+
+def font(size, bold=False):
+    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    for d in FONT_DIRS:
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return ImageFont.truetype(p, size * S)
+    try:
+        return ImageFont.load_default(size * S)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def mix(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def gradient(c1, c2):
+    img = Image.new("RGB", (W * S, H * S))
+    px = img.load()
+    w, h = W * S, H * S
+    for y in range(h):
+        for x in range(w):
+            px[x, y] = mix(c1, c2, (x / w * 0.6 + y / h * 0.4))
+    return img
+
+
+class Canvas:
+    def __init__(self, c1, c2):
+        self.img = gradient(c1, c2)
+        self.d = ImageDraw.Draw(self.img, "RGBA")
+
+    def rect(self, x, y, w, h, fill, r=0, outline=None):
+        box = [x * S, y * S, (x + w) * S, (y + h) * S]
+        if r:
+            self.d.rounded_rectangle(box, r * S, fill=fill, outline=outline)
+        else:
+            self.d.rectangle(box, fill=fill, outline=outline)
+
+    def text(self, x, y, s, size, fill, bold=False, anchor="la"):
+        self.d.text((x * S, y * S), s, font=font(size, bold), fill=fill, anchor=anchor)
+
+    def window(self, x, y, w, h, accent, title_h=16, dark=True):
+        body = (28, 30, 38, 235) if dark else (244, 244, 246, 240)
+        self.rect(x + 3, y + 4, w, h, (0, 0, 0, 70), r=6)                 # cień
+        self.rect(x, y, w, h, body, r=6)
+        self.rect(x, y, w, title_h, accent + (255,), r=6)
+        self.rect(x, y + title_h - 6, w, 6, accent + (255,))
+        for i in range(3):
+            self.rect(x + 8 + i * 11, y + title_h / 2 - 3, 6, 6, (255, 255, 255, 190), r=3)
+        for i in range(4):
+            self.rect(x + 12, y + title_h + 12 + i * 14, (w - 24) * (0.9 - i * 0.15), 5, (255, 255, 255, 60 if dark else 90), r=2)
+
+
+def panel(cv, y, h, accent, dark=(18, 20, 26, 245)):
+    cv.rect(0, y, W, h, dark)
+    cv.rect(6, y + 4, 26, h - 8, accent + (255,), r=5)                    # menu start
+    for i in range(3):
+        cv.rect(46 + i * 34, y + 6, 28, h - 12, (255, 255, 255, 55), r=4)
+    cv.rect(W - 70, y + 8, 60, h - 16, (255, 255, 255, 45), r=4)           # zasobnik
+
+
+def draw_layout(cv, layout, bar, accent):
+    if layout == "panel-bottom":
+        cv.window(70, 50, 300, 190, accent)
+        cv.window(250, 110, 280, 170, accent, dark=False)
+        panel(cv, H - 34, 34, accent)
+    elif layout == "top-bottom":
+        panel(cv, 0, 24, accent)
+        cv.window(60, 56, 320, 200, accent)
+        cv.window(250, 120, 300, 180, accent, dark=False)
+        panel(cv, H - 30, 30, accent)
+    elif layout == "top-dock":
+        panel(cv, 0, 24, accent)
+        cv.window(70, 56, 320, 200, accent)
+        cv.window(260, 110, 300, 190, accent, dark=False)
+        dw = 250
+        cv.rect((W - dw) / 2, H - 56, dw, 44, (20, 22, 28, 215), r=14)
+        for i in range(6):
+            cv.rect((W - dw) / 2 + 12 + i * 39, H - 48, 28, 28, accent + (255,) if i == 0 else (255, 255, 255, 70), r=8)
+    elif layout == "gnome":
+        cv.rect(0, 0, W, 24, (12, 12, 14, 250))
+        cv.rect(W / 2 - 34, 6, 68, 12, (255, 255, 255, 200), r=6)          # zegar
+        cv.rect(W - 80, 6, 70, 12, (255, 255, 255, 110), r=6)
+        cv.rect(10, 6, 56, 12, accent + (255,), r=6)                       # Activities
+        cv.window(120, 60, 400, 250, accent, dark=False, title_h=22)
+        dw = 230
+        cv.rect((W - dw) / 2, H - 54, dw, 42, (20, 22, 28, 215), r=12)
+        for i in range(5):
+            cv.rect((W - dw) / 2 + 12 + i * 42, H - 46, 28, 28, accent + (255,) if i == 1 else (255, 255, 255, 80), r=8)
+    elif layout == "tiling":
+        gap, top = 8, 26
+        if bar == "top":
+            cv.rect(0, 0, W, 18, (16, 18, 24, 250))
+            for i in range(5):
+                cv.rect(6 + i * 22, 3, 16, 12, accent + (255,) if i == 0 else (255, 255, 255, 60), r=2)
+            cv.rect(W - 90, 4, 82, 10, (255, 255, 255, 70), r=2)
+            y0, y1 = 18 + gap, H - gap
+        else:
+            cv.rect(0, H - 18, W, 18, (16, 18, 24, 250))
+            for i in range(5):
+                cv.rect(6 + i * 22, H - 15, 16, 12, accent + (255,) if i == 0 else (255, 255, 255, 60), r=2)
+            cv.rect(W - 90, H - 14, 82, 10, (255, 255, 255, 70), r=2)
+            y0, y1 = gap, H - 18 - gap
+        mid = W // 2
+        cv.window(gap, y0, mid - gap * 1.5, y1 - y0, accent, title_h=0)
+        cv.rect(gap, y0, mid - gap * 1.5, y1 - y0, (0, 0, 0, 0), r=4, outline=accent + (255,))
+        cv.window(mid + gap / 2, y0, mid - gap * 1.5, (y1 - y0) / 2 - gap / 2, accent, title_h=0)
+        cv.window(mid + gap / 2, y0 + (y1 - y0) / 2 + gap / 2, mid - gap * 1.5, (y1 - y0) / 2 - gap / 2, accent, title_h=0)
+        del top
+    else:  # minimal
+        cv.window(90, 70, 300, 190, accent)
+        cv.window(280, 130, 270, 170, accent, dark=False)
+        cv.rect(W - 120, 20, 100, 8, (255, 255, 255, 55), r=3)
+
+
+def render(d):
+    pv = d.get("preview") or {}
+    wall = pv.get("wall") or ["#1B2A49", "#6A3C8F"]
+    accent = rgb(pv.get("accent") or "#D4A93A")
+    cv = Canvas(rgb(wall[0]), rgb(wall[-1]))
+    draw_layout(cv, pv.get("layout", "minimal"), pv.get("bar", "top"), accent)
+    # etykieta z nazwą środowiska (placeholder – podmieni ją prawdziwy zrzut ekranu)
+    label = d.get("name", d["id"])
+    tw = cv.d.textlength(label, font=font(20, True)) / S
+    bw = max(220, tw + 40)
+    cv.rect(W / 2 - bw / 2, H / 2 - 24, bw, 48, (0, 0, 0, 150), r=12)
+    cv.text(W / 2, H / 2 - (6 if d.get("placeholder") else 0), label, 20, (255, 255, 255, 255), bold=True, anchor="mm")
+    if d.get("placeholder"):
+        cv.text(W / 2, H / 2 + 13, "Wkrótce", 12, (230, 230, 230, 255), anchor="mm")
+    return cv.img.resize((W, H), Image.LANCZOS)
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        if path.endswith((".yaml", ".yml")):
+            import yaml
+            return yaml.safe_load(f)
+        return json.load(f)
+
+
+def main(argv):
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    data = load(argv[1])
+    os.makedirs(argv[2], exist_ok=True)
+    for d in data["desktops"]:
+        render(d).save(os.path.join(argv[2], d["id"] + ".png"), optimize=True)
+        print("   podgląd:", d["id"] + ".png")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
