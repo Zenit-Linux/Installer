@@ -12,7 +12,7 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Konfiguracja Calamares (zypper, GRUB2, dracut, btrfs) | `rootfs/etc/calamares/` |
 | Motyw: QSS, slideshow, pełny ekran | `rootfs/etc/calamares/branding/zenit/` |
 | Ekran wyboru środowisk z **podglądem** (QML) | `modules/zenitdesktop/` |
-| Instalacja wybranych środowisk + display manager: logika w **Z#** (`main.zsharp`), uruchamiana mostkiem Pythona `main.py` | `dist/etc/calamares/modules/zenitdesktopjob/` |
+| Instalacja wybranych środowisk + display manager: moduł w **Pythonie** (`main.py`) | `dist/etc/calamares/modules/zenitdesktopjob/` |
 | Sesja Openbox na cały ekran + ekran startowy Instalacja/Live | `rootfs/usr/bin/zenit-*`, `rootfs/etc/zenit/openbox/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
@@ -48,19 +48,21 @@ zastąpią wygenerowane makiety.
 
 ## Wymagane pakiety w obrazie live
 
-`calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb) albo binarka `zenitdesktopjob.bin`, `python3-PyYAML`, `python3-qt5` (ekran startowy),
+`calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb; potrzebują go skrypty `/usr/bin/zenit-*`), `python3-PyYAML`, `python3-qt5` (ekran startowy),
 `zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager-applet` / `nm-connection-editor` (Wi-Fi), `dracut`, `grub2`.
 
-## Moduł `zenitdesktopjob` (Z# w Calamares)
+## Moduł `zenitdesktopjob` (Python w Calamares)
 
-Calamares ładuje moduły typu *job* tylko przez interfejsy `python`, `process` i `qtplugin` — interfejsu `Z#` nie ma.
-Dlatego `module.desc` wskazuje `main.py` (cienki mostek), który uruchamia `main.zsharp` i tłumaczy jego wyjście
-(`@@zenit@@ PROGRESS x`, `@@zenit@@ ERROR<TAB>tytuł<TAB>opis`) na postęp/błąd Calamaresa. Wybór programu uruchamiającego Z#:
-`zenitdesktopjob.bin` (zbudowany zzc przy budowie obrazu) → `zsi` → `zzc run` (gdy poprzedni nie wystartuje, próbowany jest następny).
-Dane wejściowe przekazują zmienne `ZENIT_ROOT`, `ZENIT_DESKTOPS`, `ZENIT_JOB_DIR`; katalog środowisk to `desktops.json` obok skryptu
-(`data/desktops.yaml` → JSON; w `dist/` jest już wygenerowany). Przy zenitd usługi włącza `zenitctl`.
+Moduł typu *job* z interfejsem `python` (`module.desc` → `main.py`); nie wymaga żadnego dodatkowego interpretera ani binarki.
+`main.py` bierze z Global Storage `rootMountPoint` i `zenit_desktops` (id środowisk rozdzielone przecinkami, pierwsze = domyślne),
+wczytuje katalog środowisk z `desktops.json` obok skryptu (`data/desktops.yaml` → JSON; w `dist/` jest już wygenerowany)
+i w chroocie docelowego systemu: odświeża repozytoria (`zypper refresh`), instaluje pakiety wspólne X11/Wayland, pakiety wybranych
+środowisk oraz display manager, ustawia go (`update-alternatives`, `/etc/sysconfig/displaymanager`, włączenie usługi) i zapisuje wybór do
+`/etc/zenit/desktops`. Środowiska nieznane, placeholdery i niedostępne w bazie z `/etc/zenit/distro.conf` (`BASE`) są pomijane.
+Przy zenitd usługi włącza `zenitctl` i ustawiany jest `graphical.target`. Błąd instalacji pierwszego (domyślnego) środowiska
+jest zwracany Calamaresowi jako `(tytuł, opis)`; postęp raportuje `libcalamares.job.setprogress`.
 
-Testy: `ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp tests/run.sh`.
+Testy: `tests/run.zsharp` (`python3 tests/test_bridge.py`; test `zenit-atomic-setup` wymaga dodatkowo `ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp`).
 
 ## Tryby (ustawia zlb / workflow repozytorium Zenit; klucze w `/etc/zenit/distro.conf`)
 
