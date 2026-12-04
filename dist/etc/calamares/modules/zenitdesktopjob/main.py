@@ -4,8 +4,8 @@
 # Zenit Linux – moduł Calamares „zenitdesktopjob”.
 #
 # Instaluje wybrane środowiska graficzne w docelowym systemie (zypper) i konfiguruje display manager.
-# Wybór pochodzi z ekranu QML (Global Storage: zenit_desktops – id środowisk rozdzielone przecinkami;
-# pierwsze = domyślne). Katalog środowisk (pakiety, DM, bazy) to desktops.json obok tego pliku
+# Wybór pochodzi z wbudowanego modułu packagechooser@zenitdesktop (Global Storage: packagechooser_zenitdesktop –
+# id środowisk rozdzielone przecinkami; pierwsze = domyślne); awaryjnie czytany jest też klucz zenit_desktops. Katalog środowisk (pakiety, DM, bazy) to desktops.json obok tego pliku
 # (generowany z data/desktops.yaml przez build.zsharp; w dist/ jest już gotowy).
 #
 # Całość działa w Pythonie – bez żadnych zewnętrznych interpreterów.
@@ -245,8 +245,25 @@ def execute(root, desktops, set_progress=lambda p: None):
     return None
 
 
+CHOICE_KEYS = ("packagechooser_zenitdesktop", "zenit_desktops")
+
+
+def _gs_get(gs, key):
+    """Wartość z Global Storage albo None (bez ostrzeżeń Calamaresa o nieznanym kluczu)."""
+    try:
+        if not gs.contains(key):
+            return None
+    except AttributeError:
+        pass
+    return gs.value(key)
+
+
 def run():
     gs = libcalamares.globalstorage
-    root = gs.value("rootMountPoint")
-    desktops = gs.value("zenit_desktops") or "plasma"
-    return execute(root, str(desktops), libcalamares.job.setprogress)
+    root = _gs_get(gs, "rootMountPoint")
+    desktops = ""
+    for key in CHOICE_KEYS:
+        desktops = _gs_get(gs, key)
+        if desktops:
+            break
+    return execute(root, str(desktops or "plasma"), libcalamares.job.setprogress)
