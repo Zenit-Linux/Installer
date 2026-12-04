@@ -39,6 +39,8 @@ do_system() {
 }
 
 do_sddm() {
+    sec "SDDM: wymagane programy (xauth: SDDM nie wystartuje X bez /usr/bin/xauth)"
+    chk sddm xauth Xorg X openbox xsetroot xset
     sec "SDDM: usługa i wersja"
     run "sddm --version"
     run "systemctl is-enabled display-manager sddm; systemctl is-active display-manager sddm"
@@ -58,7 +60,8 @@ do_sddm() {
     run "cat /var/lib/sddm/state.conf"
     sec "SDDM: dziennik (start; szukaj Autologin / session / auth / Failed)"
     lim 45 "journalctl -b -u sddm -o cat --no-pager"
-    lim 20 "journalctl -b -u sddm -o cat --no-pager | grep -i -E 'autologin|session|auth|pam|fail|unable|cannot'"
+    lim 20 "journalctl -b -u sddm -o cat --no-pager | grep -i -E 'autologin|session|auth|pam|fail|unable|cannot|xauth'"
+    run "grep -n -A4 'Autologin' /etc/sddm.conf 2>/dev/null || echo '/etc/sddm.conf: brak sekcji Autologin (OK)'"
     run "journalctl -b -o cat --no-pager -t sddm-helper | tail -15"
 }
 
