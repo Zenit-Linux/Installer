@@ -129,14 +129,14 @@ func main() {
     # 2) Tożsamość dystrybucji dostępna w systemie live (czytają ją skrypty i moduł zenitdesktopjob)
     installFile($confPath, $out . "/etc/zenit/distro.conf", 420);
 
-    # 3) Katalog środowisk -> QML (desktops.js) + moduł instalacyjny (desktops.yaml)
-    must("gen_desktops", "python3", ["tools/gen_desktops.py", "data/desktops.yaml", $base,
-        $cal . "/modules/zenitdesktop/desktops.js", $cal . "/modules/zenitdesktopjob/desktops.yaml"]);
-
-    # 3a) Ten sam katalog jako JSON – czyta go moduł instalacyjny zenitdesktopjob (main.py; stdlib Pythona nie ma parsera YAML)
+    # 3) Katalog środowisk -> JSON (czyta go moduł instalacyjny zenitdesktopjob: main.py; stdlib Pythona nie ma parsera YAML)
+    $cat = $cal . "/modules/zenitdesktopjob/desktops.json";
     must("desktops.json", "python3", ["-c",
         "import sys,json,yaml; json.dump(yaml.safe_load(open(sys.argv[1], encoding='utf-8')), open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False, indent=2)",
-        $cal . "/modules/zenitdesktopjob/desktops.yaml", $cal . "/modules/zenitdesktopjob/desktops.json"]);
+        "data/desktops.yaml", $cat]);
+
+    # 3a) Ekran wyboru środowisk = wbudowany packagechooser (instancja zenitdesktop; własne moduły QML Calamares nie ładuje)
+    must("packagechooser", "python3", ["tools/gen_packagechooser.py", $cat, $base, $cal . "/modules/packagechooser_zenitdesktop.conf"]);
 
     # 4) Logo (wariant pod ciemny motyw) i ikony
     must("make_logos", "python3", ["tools/make_logos.py", "assets/zenit-logo.png",
@@ -145,7 +145,7 @@ func main() {
     installFile($cal . "/branding/zenit/zenit-icon.png", $out . "/usr/share/icons/hicolor/256x256/apps/zenit.png", 420);
 
     # 5) Podglądy środowisk: makiety, a jeśli są prawdziwe zrzuty w assets/previews/<id>.png – one wygrywają
-    $prev = $cal . "/modules/zenitdesktop/previews";
+    $prev = $cal . "/branding/zenit/previews";
     must("make_previews", "python3", ["tools/make_previews.py", "data/desktops.yaml", $prev]);
     if (Os.isDir("assets/previews")) {
         foreach (Os.list("assets/previews") as $n) {
