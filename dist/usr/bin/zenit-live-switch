@@ -36,6 +36,15 @@ if [ -f "$main" ] && grep -q '^\[Autologin\]' "$main"; then
     sed -i '/^\[Autologin\]/,/^\[/{/^\[Autologin\]/d;/^\[/!d}' "$main"
 fi
 printf '[Autologin]\nUser=%s\nSession=%s\nRelogin=false\n' "$user" "$session" > "$dir/zzz-zenit-switch.conf"
+# openSUSE: łatka SDDM nadpisuje [Autologin] User wartością DISPLAYMANAGER_AUTOLOGIN z /etc/sysconfig/displaymanager
+# (pusta = brak autologinu), więc sam drop-in nie wystarcza.
+sysconf="${ZENIT_SYSCONFIG_DM:-/etc/sysconfig/displaymanager}"
+mkdir -p "$(dirname "$sysconf")"
+if [ -f "$sysconf" ] && grep -q '^DISPLAYMANAGER_AUTOLOGIN=' "$sysconf"; then
+    sed -i "s|^DISPLAYMANAGER_AUTOLOGIN=.*|DISPLAYMANAGER_AUTOLOGIN=\"$user\"|" "$sysconf"
+else
+    printf 'DISPLAYMANAGER_AUTOLOGIN="%s"\n' "$user" >> "$sysconf"
+fi
 
 # Restart DM w tle – kończy bieżącą sesję i startuje wybraną.
 # systemd: systemd-run (timer przeżyje śmierć sesji); zenitd/inne: odłączony proces (setsid) z opóźnieniem.
