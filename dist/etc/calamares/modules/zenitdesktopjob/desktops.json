@@ -555,5 +555,19 @@
       "lightdm",
       "lightdm-gtk-greeter"
     ]
-  }
+  },
+  "base_packages": [
+    "NetworkManager",
+    "NetworkManager-applet",
+    "bluez",
+    "pipewire",
+    "pipewire-pulseaudio",
+    "wireplumber",
+    "xdg-user-dirs",
+    "xdg-desktop-portal",
+    "flatpak",
+    "firefox",
+    "plymouth",
+    "firewalld"
+  ]
 }
