@@ -36,11 +36,17 @@ do_system() {
     lim 25 "journalctl -b -p err -o cat --no-pager"
     run "findmnt -no SOURCE,FSTYPE,TARGET /"
     run "ip -br addr"
+    sec "SIEĆ: NetworkManager (nmcli/nmtui) i połączenie"
+    chk nmcli nmtui NetworkManager wpa_supplicant dbus-daemon xterm openvt chvt
+    run "nmcli -t -f RUNNING,STATE general 2>&1"
+    run "nmcli -t -f DEVICE,TYPE,STATE device 2>&1"
 }
 
 do_sddm() {
     sec "SDDM: wymagane programy (xauth: SDDM nie wystartuje X bez /usr/bin/xauth)"
     chk sddm xauth Xorg X openbox xsetroot xset
+    sec "SDDM: stos PAM autologinu (etc ma pierwszeństwo przed /usr/lib/pam.d)"
+    run "cat /etc/pam.d/sddm-autologin 2>/dev/null || cat /usr/lib/pam.d/sddm-autologin 2>/dev/null || echo 'BRAK sddm-autologin w PAM'"
     sec "SDDM: usługa i wersja"
     run "sddm --version"
     run "systemctl is-enabled display-manager sddm; systemctl is-active display-manager sddm"
@@ -75,7 +81,7 @@ do_session() {
     lim 15 "journalctl -b -o cat --no-pager | grep -i -E 'openbox|xsession|zenit-installer'"
     run "cat /etc/zenit/distro.conf"
     sec "SESJA: narzędzia i skrypty"
-    chk openbox xsetroot xset zenity yad calamares sudo nm-connection-editor
+    chk openbox xsetroot xset zenity yad calamares sudo nm-connection-editor xterm nmtui
     run "head -qn1 /usr/bin/zenit-* | sort | uniq -c"
     run "ls -l /usr/bin/zenit-*"
 }
