@@ -97,6 +97,8 @@ desktops:
 common:
   x11: ["xorg-x11-server", "xf86-input-libinput", "xrdb", "xsetroot"]
   wayland: ["xorg-x11-server-Xwayland"]
+# Pakiety bazowe instalowane zawsze (opcjonalne — brak/konflikt pojedynczego pakietu nie przerywa instalacji)
+base_packages: ["NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber", "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "firefox", "plymouth", "firewalld"]
 dm_packages:
   sddm: ["sddm", "sddm-qt6"]
   gdm: ["gdm"]
