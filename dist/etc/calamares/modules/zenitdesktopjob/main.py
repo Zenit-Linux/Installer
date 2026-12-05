@@ -15,6 +15,8 @@ import json
 import os
 import re
 import subprocess
+import time
+from collections import deque
 
 try:
     import libcalamares
@@ -25,8 +27,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CATALOGUE = os.path.join(HERE, "desktops.json")
 DISTRO_CONF = "/etc/zenit/distro.conf"
 
-# zypper: 100-103 = sukces z uwagami (restart, nowe repo itp.)
-ZYPPER_OK = (0, 100, 101, 102, 103)
+# zypper: 100-103 = sukces z uwagami (restart, nowe repo itp.); 106 = operacja się udała, ale jakieś repozytorium
+# trzeba było pominąć (nie dało się go odświeżyć) — to ostrzeżenie, nie błąd. Dokładnie ten kod (106) przerywał
+# instalację, gdy robił to moduł `packages` Calamaresa (pełne `zypper update` bez sieci w chroocie).
+ZYPPER_OK = (0, 100, 101, 102, 103, 106)
+
+# --gpg-auto-import-keys: w trybie --non-interactive nieznany klucz repozytorium jest odrzucany, a repo pomijane (kod 106)
+ZYPPER = ["zypper", "--non-interactive", "--gpg-auto-import-keys"]
+
+# Pakiety bazowe (dawniej try_install w packages.conf). Nadpisywane kluczem "base_packages" w desktops.json.
+DEFAULT_BASE_PACKAGES = [
+    "NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber",
+    "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "firefox", "plymouth", "firewalld",
+]
+
+# ostatnie linie wyjścia ostatniego polecenia w chroocie (do komunikatu błędu pokazywanego w Calamaresie)
+_TAIL = deque(maxlen=12)
 
 
 def _t(s):
@@ -60,9 +76,11 @@ def target_call(root, cmd):
     except OSError as e:
         warning("nie można uruchomić %s: %s" % (" ".join(argv), e))
         return 127
+    _TAIL.clear()
     for line in proc.stdout:
         line = line.rstrip("\n")
         if line.strip():
+            _TAIL.append(line)
             _log("debug", line)
     proc.stdout.close()
     return proc.wait()
@@ -96,14 +114,98 @@ def read_distro_conf(path=None):
 def zypper_install(root, pkgs, recommends=False):
     if not pkgs:
         return 0
-    cmd = ["zypper", "--non-interactive", "install", "--auto-agree-with-licenses", "--ignore-unknown"]
+    cmd = ZYPPER + ["install", "--auto-agree-with-licenses", "--ignore-unknown"]
     if not recommends:
         cmd.append("--no-recommends")
     cmd.extend(pkgs)
     rc = target_call(root, cmd)
     if rc not in ZYPPER_OK:
         warning("zypper zwrócił %d dla: %s" % (rc, " ".join(pkgs)))
+    elif rc == 106:
+        warning("zypper: część repozytoriów została pominięta (106) przy: %s" % " ".join(pkgs))
     return rc
+
+
+def zypper_install_tolerant(root, pkgs):
+    """Pakiety opcjonalne: najpierw wszystkie naraz; gdy się nie uda — po jednym (jeden problematyczny pakiet
+    nie psuje reszty; odpowiednik try_install z modułu packages)."""
+    if not pkgs:
+        return
+    if zypper_install(root, pkgs) in ZYPPER_OK:
+        return
+    for p in pkgs:
+        zypper_install(root, [p])
+
+
+def prepare_network(root):
+    """DNS wewnątrz chroota (zypper potrzebuje internetu). zlb usuwa /etc/resolv.conf z obrazu, a gdy to dowiązanie
+    do nieistniejącego pliku, zwykłe open() zapisałoby w złe miejsce albo się nie udało — dlatego najpierw kasujemy cel."""
+    data = b""
+    for src in ("/etc/resolv.conf", "/run/NetworkManager/resolv.conf", "/run/systemd/resolve/resolv.conf"):
+        try:
+            with open(src, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if re.search(rb"^\s*nameserver\s+\S+", data, re.M):
+            break
+        data = b""
+    if not data:
+        warning("brak serwerów DNS w systemie live — używam publicznych (1.1.1.1, 9.9.9.9)")
+        data = b"nameserver 1.1.1.1\nnameserver 9.9.9.9\n"
+    dst = root + "/etc/resolv.conf"
+    try:
+        os.makedirs(root + "/etc", exist_ok=True)
+        if os.path.lexists(dst):
+            os.unlink(dst)
+        with open(dst, "wb") as f:
+            f.write(data)
+        return True
+    except OSError as e:
+        warning("resolv.conf: %s" % e)
+        return False
+
+
+def enabled_repos(root):
+    """Liczba włączonych repozytoriów zypper w docelowym systemie (z /etc/zypp/repos.d/*.repo)."""
+    d = root + "/etc/zypp/repos.d"
+    n = 0
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return 0
+    for name in names:
+        if not name.endswith(".repo"):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+                if re.search(r"^\s*enabled\s*=\s*1\s*$", f.read(), re.M):
+                    n += 1
+        except OSError:
+            pass
+    return n
+
+
+REFRESH_PAUSE = 3
+
+
+def refresh_repos(root, attempts=3, pause=None):
+    """zypper refresh z automatycznym importem kluczy i ponowieniami (chwilowy brak DNS/DHCP, wolny mirror).
+    Zwraca kod ostatniej próby."""
+    rc = 1
+    pause = REFRESH_PAUSE if pause is None else pause
+    for i in range(attempts):
+        rc = target_call(root, ZYPPER + ["refresh"])
+        if rc in ZYPPER_OK:
+            return rc
+        warning("zypper refresh zwrócił %d (próba %d/%d)" % (rc, i + 1, attempts))
+        if i + 1 < attempts:
+            time.sleep(pause)
+    return rc
+
+
+def tail_text():
+    return "\n".join(_TAIL)
 
 
 def uses_zenitd(root):
@@ -118,9 +220,11 @@ def enable_service(root, dm):
             return True
         warning("zenitctl enable %s.service nie powiodło się" % dm)
         return False
-    if target_call(root, ["systemctl", "enable", "display-manager.service"]) == 0:
+    # --force: obraz live ma już włączony sddm (dowiązanie display-manager.service); bez tego wybór np. GNOME/gdm
+    # kończył się konfliktem albo — gorzej — ponownym włączeniem sddm zamiast gdm.
+    if target_call(root, ["systemctl", "enable", "--force", dm + ".service"]) == 0:
         return True
-    return target_call(root, ["systemctl", "enable", dm + ".service"]) == 0
+    return target_call(root, ["systemctl", "enable", "--force", "display-manager.service"]) == 0
 
 
 def set_zenitd_graphical_target(root):
@@ -133,29 +237,42 @@ def set_zenitd_graphical_target(root):
     target_call(root, ["ln", "-sfn", t, "/etc/zenit/system/default.target"])
 
 
+def set_sysconfig(path, values):
+    """Ustawia KLUCZ="wartość" w pliku sysconfig (podmienia istniejące, brakujące dopisuje, resztę zachowuje)."""
+    lines = []
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    seen = set()
+    out = []
+    for ln in lines:
+        key = ln.split("=", 1)[0].strip() if "=" in ln and not ln.lstrip().startswith("#") else None
+        if key in values:
+            out.append('%s="%s"' % (key, values[key]))
+            seen.add(key)
+        else:
+            out.append(ln)
+    for key, val in values.items():
+        if key not in seen:
+            if out and out[-1] != "":
+                out.append("")
+            out.append('%s="%s"' % (key, val))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+
 def configure_display_manager(root, dm):
-    # openSUSE: alternatywa + sysconfig + unit display-manager.service
-    target_call(root, ["update-alternatives", "--set", "default-displaymanager",
-                       "/usr/lib/X11/displaymanagers/" + dm])
+    # openSUSE: alternatywa (ścieżka zależy od wersji: /usr/libexec albo /usr/lib) + sysconfig + unit
+    for d in ("/usr/libexec/X11/displaymanagers/", "/usr/lib/X11/displaymanagers/"):
+        if os.path.exists(root + d + dm):
+            target_call(root, ["update-alternatives", "--set", "default-displaymanager", d + dm])
+            break
     path = root + "/etc/sysconfig/displaymanager"
     try:
-        lines = []
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
-        found = False
-        out = []
-        for ln in lines:
-            if ln.startswith("DISPLAYMANAGER="):
-                out.append('DISPLAYMANAGER="%s"' % dm)
-                found = True
-            else:
-                out.append(ln)
-        if not found:
-            out.extend(["", 'DISPLAYMANAGER="%s"' % dm])
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + "\n")
+        # DISPLAYMANAGER_AUTOLOGIN="" — łatka openSUSE w SDDM czyta ten klucz i nadpisuje nim [Autologin] User;
+        # w zainstalowanym systemie nie ma być autologinu użytkownika live.
+        set_sysconfig(path, {"DISPLAYMANAGER": dm, "DISPLAYMANAGER_AUTOLOGIN": ""})
     except (OSError, UnicodeError) as e:
         warning("Nie udało się zapisać %s: %s" % (path, e))
     if not enable_service(root, dm):
@@ -197,15 +314,23 @@ def execute(root, desktops, set_progress=lambda p: None):
         return (_t("Brak środowiska graficznego"),
                 _t("Nie wybrano żadnego dostępnego środowiska graficznego dla bazy %s.") % base)
 
-    # DNS wewnątrz chroota (zypper potrzebuje internetu)
-    try:
-        with open("/etc/resolv.conf", "rb") as src, open(root + "/etc/resolv.conf", "wb") as dst:
-            dst.write(src.read())
-    except OSError as e:
-        warning("resolv.conf: %s" % e)
+    prepare_network(root)
+
+    if enabled_repos(root) == 0:
+        return (_t("Brak repozytoriów"),
+                _t("W instalowanym systemie nie ma żadnego włączonego repozytorium zypper (/etc/zypp/repos.d), "
+                   "więc nie można doinstalować środowiska graficznego."))
 
     set_progress(0.02)
-    target_call(root, ["zypper", "--non-interactive", "refresh"])
+    rc = refresh_repos(root)
+    if rc not in ZYPPER_OK:
+        # Jedno niedostępne repozytorium (np. non-oss) nie może zatrzymać instalacji: zypper pominie je przy instalacji
+        # (kod 106). Gdy nie działa żadne, błąd z końcówką logu zypper pokaże pierwsza instalacja pakietów.
+        warning("zypper refresh nie powiódł się (kod %d) — kontynuuję: %s" % (rc, tail_text().replace("\n", " | ")))
+
+    # Pakiety bazowe (sieć, dźwięk, przeglądarka…) — opcjonalne: błąd pojedynczego pakietu nie przerywa instalacji
+    zypper_install_tolerant(root, data.get("base_packages") or DEFAULT_BASE_PACKAGES)
+    set_progress(0.12)
 
     # Wspólne pakiety dla typów sesji
     types = " ".join(d.get("type", "") for d in chosen)
@@ -223,8 +348,9 @@ def execute(root, desktops, set_progress=lambda p: None):
         rc = zypper_install(root, d.get("packages", []), bool(d.get("recommends", False)))
         if rc not in ZYPPER_OK and i == 0:
             return (_t("Błąd instalacji środowiska %s") % d.get("name", d["id"]),
-                    _t("zypper zakończył się kodem %d. Sprawdź połączenie z internetem i repozytoria.") % rc)
-        set_progress(0.05 + 0.85 * (i + 1) / n)
+                    _t("zypper zakończył się kodem %d. Sprawdź połączenie z internetem i repozytoria.\n\n%s")
+                    % (rc, tail_text()))
+        set_progress(0.12 + 0.78 * (i + 1) / n)
 
     dm = chosen[0].get("dm") or "sddm"
     zypper_install(root, data.get("dm_packages", {}).get(dm) or [dm])
