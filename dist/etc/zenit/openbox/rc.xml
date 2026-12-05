@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Zenit Linux – Openbox dla sesji instalatora: brak menu i skrótów, okna na cały ekran -->
+<!-- Zenit Linux – Openbox dla sesji instalatora: okna na cały ekran; jedyny skrót: Ctrl+Alt+N = konfiguracja sieci -->
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
   <desktops><number>1</number></desktops>
-  <keyboard/>
+  <keyboard>
+    <keybind key="C-A-n">
+      <action name="Execute"><command>/usr/bin/zenit-network</command></action>
+    </keybind>
+  </keyboard>
   <mouse/>
   <applications>
     <application class="calamares">
@@ -15,6 +19,14 @@
     <application title="zenit-live-chooser">
       <decor>no</decor><focus>yes</focus><layer>above</layer>
       <position force="yes"><x>center</x><y>center</y></position>
+    </application>
+    <application title="zenit-network-prompt">
+      <decor>no</decor><focus>yes</focus><layer>above</layer>
+      <position force="yes"><x>center</x><y>center</y></position>
+    </application>
+    <application class="XTerm">
+      <decor>yes</decor><focus>yes</focus><layer>above</layer>
+      <position force="no"><x>center</x><y>center</y></position>
     </application>
     <application class="Nm-connection-editor">
       <decor>yes</decor><layer>above</layer><position force="no"><x>center</x><y>center</y></position>
