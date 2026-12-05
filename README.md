@@ -31,7 +31,7 @@ w `assets/zenit-logo.png`, i uruchom `./build.sh swoj.conf`. Środowiska niedost
 ## Jak działa start live
 
 1. SDDM robi autologin do sesji **`zenit-installer`** (`/etc/sddm.conf.d/zz-zenit-installer.conf`).
-2. Sesja uruchamia **Openbox** (bez menu i skrótów) i pełnoekranowy ekran startowy: **Zainstaluj / Wypróbuj (live)**.
+2. Sesja uruchamia **Openbox** (bez menu; jedyny skrót to Ctrl+Alt+N = sieć) i pełnoekranowy ekran startowy: **Zainstaluj / Wypróbuj (live)**.
 3. *Zainstaluj* → Calamares na cały ekran (`windowExpanding: fullscreen` + reguła w `rc.xml`).
 4. *Wypróbuj* → `zenit-live-switch live` ustawia autologin na `LIVE_SESSION_FILE` i restartuje DM –
    startuje istniejące środowisko graficzne obrazu. W live jest skrót „Zainstaluj Zenit Linux”, który wraca do instalatora.
@@ -51,10 +51,28 @@ brandingu); generuje je `python3 tools/make_previews.py <desktops.json|desktops.
 **Prawdziwe zrzuty ekranu:** wrzuć `assets/previews/<id>.png` (np. `plasma.png`, 640×400) – przy buildzie
 zastąpią wygenerowane makiety.
 
+### Sieć w instalatorze
+
+Instalator pobiera środowiska z Internetu, a `welcome.conf` wymaga połączenia. Sesja startuje w tle `zenit-network --ensure`
+(NetworkManager; kabel z DHCP łączy się sam). Gdy po chwili nadal nie ma sieci, pokazuje się okno „Skonfiguruj sieć / Kontynuuj bez sieci”;
+sieć można też ustawić w dowolnej chwili skrótem **Ctrl+Alt+N** (`nmtui` w xterm, a bez xterm — `nm-connection-editor`). Konfiguracja idzie
+przez `sudo`, bo bez systemd/logind NetworkManager nie ma „aktywnej sesji” i zwykłemu użytkownikowi odmawia zmian. Na konsoli: `sudo nmtui`, `sudo nmcli`.
+
+### Anuluj i koniec instalacji
+
+Zamknięcie Calamaresa nie kończy sesji X (inaczej SDDM wróciłby do ekranu logowania). `zenit-installer-session` wywołuje wtedy
+`zenit-installer-exit`: przełącza na konsolę tekstową (`openvt`), pokazuje komunikat, odlicza 10 s i wyłącza komputer. Dowolny klawisz
+przerywa odliczanie i wraca na tty1. Koniec udanej instalacji odróżnia znacznik `/tmp/zenit-install-done` (`shellprocess@done`).
+
+### Autologin SDDM
+
+`zz-zenit-installer.conf` (zlb) ustawia `User`, `Session=zenit-installer.desktop` i `Relogin=true`. Obraz nie ma systemd, więc `/etc/pam.d/sddm-autologin`
+to minimalny stos bez `pam_systemd`/`pam_nologin`/`pam_unix` (account); plik, jak reszta śladów live, usuwa `shellprocess@cleanup`. Przy problemach: `zenit-diag sddm`.
+
 ## Wymagane pakiety w obrazie live
 
 `calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb; potrzebują go skrypty `/usr/bin/zenit-*`), `python3-PyYAML`, `python3-qt5` (ekran startowy),
-`zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager-applet` / `nm-connection-editor` (Wi-Fi), `dracut`, `grub2`.
+`zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager` + `NetworkManager-tui` (`nmcli`, `nmtui`), `wpa_supplicant` (Wi-Fi), `xterm`, `kbd` (`openvt`/`chvt`), `dracut`, `grub2`.
 
 ## Moduł `zenitdesktopjob` (Python w Calamares)
 
