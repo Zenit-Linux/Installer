@@ -1,0 +1,79 @@
+#!/bin/sh
+# Zenit Linux – konfiguracja sieci w sesji instalatora (skrót Ctrl+Alt+N) i na konsoli.
+#
+#   zenit-network              okno konfiguracji: nmtui w xterm (albo nm-connection-editor); na konsoli (bez X): nmtui
+#   zenit-network --ensure     upewnia się, że działa NetworkManager (usługa, a gdy się nie da — magistrala D-Bus + demon)
+#   zenit-network --online     kod 0, gdy system ma połączenie z siecią
+#   zenit-network --available  kod 0, gdy jest czym sieć skonfigurować (nmtui albo nm-connection-editor)
+#
+# Konfiguracja idzie przez sudo (konto live ma NOPASSWD): w obrazie bez systemd/logind nie ma polkit-owej „aktywnej sesji”,
+# więc zwykły użytkownik nie dostałby od NetworkManagera prawa do zmiany połączeń — root zawsze je ma.
+SUDO=""      # root nie potrzebuje sudo
+SUDOE=""     # to samo z zachowaniem środowiska (DISPLAY/XAUTHORITY dla programów graficznych)
+if [ "$(id -u)" -ne 0 ]; then SUDO="sudo -n"; SUDOE="sudo -n -E"; fi
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+nm_running() { [ "$(nmcli -t -g RUNNING general 2>/dev/null)" = "running" ]; }
+
+wait_nm() {
+    i=0
+    while [ "$i" -lt "${1:-5}" ]; do
+        nm_running && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    nm_running
+}
+
+ensure_nm() {
+    have nmcli || return 1
+    nm_running && return 0
+    # 1) usługa (zenitd: aplet systemctl/zenitctl; systemd: systemctl)
+    if have systemctl; then $SUDO systemctl start NetworkManager.service >/dev/null 2>&1; wait_nm 5 && return 0; fi
+    if have zenitctl;  then $SUDO zenitctl start NetworkManager.service  >/dev/null 2>&1; wait_nm 5 && return 0; fi
+    # 2) ręcznie: magistrala systemowa D-Bus i sam demon (gdyby jednostka nie była włączona w obrazie)
+    have NetworkManager || [ -x /usr/sbin/NetworkManager ] || return 1
+    $SUDO sh -c 'mkdir -p /run/dbus; [ -S /run/dbus/system_bus_socket ] || dbus-daemon --system --fork >/dev/null 2>&1; NetworkManager >/dev/null 2>&1' || true
+    wait_nm 8
+}
+
+online() {
+    have nmcli || return 1
+    case "$(nmcli -t -g STATE general 2>/dev/null)" in
+        connected|"connected (site only)") return 0 ;;
+    esac
+    return 1
+}
+
+available() { have nmtui || have nm-connection-editor; }
+
+configure() {
+    if ! available; then
+        echo "zenit-network: brak nmtui i nm-connection-editor (pakiet NetworkManager-tui)" >&2
+        have zenity && [ -n "$DISPLAY" ] && zenity --error --title="zenit-network" --text="Brak narzędzi do konfiguracji sieci (NetworkManager-tui)." 2>/dev/null
+        return 1
+    fi
+    ensure_nm || echo "zenit-network: NetworkManager nie działa — okno konfiguracji może być puste" >&2
+    if [ -n "$DISPLAY" ]; then
+        if have xterm && have nmtui; then
+            xterm -title "Zenit – konfiguracja sieci" -fa "DejaVu Sans Mono" -fs 13 -geometry 100x32 -e $SUDOE nmtui
+            return 0
+        fi
+        if have nm-connection-editor; then
+            $SUDOE nm-connection-editor
+            return 0
+        fi
+    fi
+    have nmtui && { $SUDO nmtui; return 0; }
+    return 1
+}
+
+case "${1:-}" in
+    --ensure)    ensure_nm; exit $? ;;
+    --online)    online; exit $? ;;
+    --available) available; exit $? ;;
+    -h|--help)   sed -n '2,8p' "$0"; exit 0 ;;
+    "")          configure; exit $? ;;
+    *)           echo "zenit-network: nieznana opcja: $1" >&2; exit 2 ;;
+esac
