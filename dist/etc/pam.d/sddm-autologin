@@ -1,0 +1,11 @@
+#%PAM-1.0
+# Zenit Linux (tylko obraz live; usuwany po instalacji przez shellprocess@cleanup).
+# Minimalny, samowystarczalny stos autologinu SDDM. Obraz nie ma systemd (zenitd), więc nie ma pam_systemd/logind,
+# a pakietowy stos openSUSE (pam_nologin, common-account/pam_unix, SELinux) potrafi odrzucić bezhasłowe logowanie
+# — SDDM loguje wtedy "Autologin failed!" i pokazuje ekran logowania.
+auth     required   pam_permit.so
+account  required   pam_permit.so
+password required   pam_deny.so
+session  required   pam_limits.so
+session  required   pam_unix.so
+session  optional   pam_env.so
