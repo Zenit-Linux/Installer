@@ -5,8 +5,12 @@
 # Celowo zwykły skrypt sh (nie Z#): to najważniejszy i najbardziej wrażliwy element obrazu — zależy tylko od powłoki,
 # nie od zsi/zsc/LLVM ani od runtime Z#. Wszystko zapisuje w /tmp/zenit-installer-session.log (diagnostyka: gdy sesja
 # kończy się od razu, SDDM wraca do ekranu logowania i nie zostaje żaden inny ślad).
+#
+# Zamknięcie instalatora (Anuluj / koniec instalacji) NIE kończy tej sesji: przechodzimy na konsolę tekstową, odliczamy
+# 10 s i wyłączamy komputer (zenit-installer-exit). Sesja zostaje żywa, więc SDDM nie wraca do ekranu logowania.
 BIN="${ZENIT_BIN:-/usr/bin}"
 LOG="${ZENIT_SESSION_LOG:-/tmp/zenit-installer-session.log}"
+DONE="${ZENIT_INSTALL_DONE:-/tmp/zenit-install-done}"     # znacznik tworzony przez shellprocess@done po udanej instalacji
 exec >>"$LOG" 2>&1
 echo "== $(date '+%F %T') start sesji: user=$(id -un) DISPLAY=${DISPLAY:-} XAUTHORITY=${XAUTHORITY:-} PATH=$PATH"
 
@@ -22,6 +26,48 @@ else
 fi
 sleep 1
 
+# Sieć: instalator pobiera środowiska z Internetu. NetworkManager startuje w tle (kabel z DHCP łączy się sam);
+# Wi-Fi i inne ustawienia: Ctrl+Alt+N (zenit-network) w dowolnej chwili.
+[ -x "$BIN/zenit-network" ] && "$BIN/zenit-network" --ensure </dev/null &
+
+network_prompt() {
+    [ -x "$BIN/zenit-network" ] || return 0
+    "$BIN/zenit-network" --available || return 0            # nie ma czym konfigurować — nie pytamy
+    command -v zenity >/dev/null 2>&1 || return 0
+    i=0
+    while [ "$i" -lt 8 ]; do                                 # chwila na DHCP po podłączeniu kabla
+        "$BIN/zenit-network" --online && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    while ! "$BIN/zenit-network" --online; do
+        zenity --question --title="zenit-network-prompt" --width=520 \
+            --ok-label="Skonfiguruj sieć" --cancel-label="Kontynuuj bez sieci" \
+            --text="Brak połączenia z Internetem.\n\nInstalator pobiera środowisko graficzne z repozytoriów, więc sieć jest wymagana.\nSieć możesz skonfigurować teraz albo w dowolnej chwili skrótem Ctrl+Alt+N." \
+            || return 0
+        "$BIN/zenit-network"                                  # blokuje do zamknięcia okna konfiguracji
+        sleep 3
+    done
+}
+
+# Uruchamia instalator, a po jego zamknięciu — konsola tekstowa + odliczanie + wyłączenie. Nie wraca.
+run_installer() {
+    network_prompt
+    rm -f "$DONE"
+    "$BIN/zenit-installer"
+    rc=$?
+    reason=cancel
+    [ -e "$DONE" ] && reason=done
+    echo "instalator zakończony (kod $rc, powód: $reason) — konsola i wyłączenie"
+    if [ -x "$BIN/zenit-installer-exit" ]; then
+        sudo -n "$BIN/zenit-installer-exit" "$reason" </dev/null
+    else
+        echo "brak $BIN/zenit-installer-exit — nie wyłączam systemu"
+    fi
+    # sesja ma pozostać żywa (Relogin: koniec sesji = ponowne uruchomienie instalatora albo ekran logowania)
+    while :; do sleep 3600; done
+}
+
 # Ekran wyboru ma sens tylko, gdy obraz ma środowisko graficzne do trybu live (LIVE_SESSION_FILE). W trybie fullscreen bez DE
 # jedyne sensowne działanie to instalacja — uruchamiamy instalator od razu (autologin → instalator, bez klikania i bez zenity/GTK).
 conf="${ZENIT_DISTRO_CONF:-/etc/zenit/distro.conf}"
@@ -29,7 +75,7 @@ live=""
 [ -f "$conf" ] && live="$(sed -n 's/^LIVE_SESSION_FILE=//p' "$conf" | head -n 1 | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
 if [ -z "$live" ]; then
     echo "brak środowiska live (LIVE_SESSION_FILE puste) — uruchamiam instalator bez ekranu wyboru"
-    exec "$BIN/zenit-installer"
+    run_installer
 fi
 
 # gdy ekran wyboru nie działa (np. brak zenity), nie wracamy do ekranu logowania, tylko uruchamiamy instalator
@@ -38,7 +84,7 @@ while :; do
     choice=$("$BIN/zenit-live-chooser") || choice=""
     echo "wybór: '${choice}'"
     case "$choice" in
-        install)  exec "$BIN/zenit-installer" ;;
+        install)  run_installer ;;
         live)     "$BIN/zenit-live-switch" live; sleep 60 ;;
         reboot)   systemctl reboot; sleep 60 ;;
         poweroff) systemctl poweroff; sleep 60 ;;
@@ -46,7 +92,7 @@ while :; do
             fails=$((fails + 1))
             if [ "$fails" -ge 5 ]; then
                 echo "ekran wyboru nie zwrócił wyniku ${fails}x — uruchamiam instalator bezpośrednio"
-                exec "$BIN/zenit-installer"
+                run_installer
             fi
             sleep 1
             ;;
