@@ -1,0 +1,63 @@
+#!/bin/bash
+# Zenit Linux – koniec instalatora: konsola tekstowa, komunikat, odliczanie i wyłączenie komputera.
+# Uruchamiane jako root (sudo) przez zenit-installer-session po zamknięciu Calamaresa:
+#   zenit-installer-exit [cancel|done]
+# Odliczanie idzie na osobnym wirtualnym terminalu (openvt), więc można je przerwać dowolnym klawiszem — wtedy
+# wracamy na tty1 (tam jest powłoka konta live). Zmienne: ZENIT_EXIT_SECONDS (domyślnie 10), ZENIT_POWEROFF (polecenie).
+SECS="${ZENIT_EXIT_SECONDS:-10}"
+RESULT="${ZENIT_EXIT_RESULT:-/run/zenit-installer-exit.result}"
+
+poweroff_now() {
+    if [ -n "${ZENIT_POWEROFF:-}" ]; then $ZENIT_POWEROFF; return; fi
+    systemctl poweroff 2>/dev/null || poweroff 2>/dev/null || shutdown -h now 2>/dev/null \
+        || { echo 1 > /proc/sys/kernel/sysrq 2>/dev/null; echo o > /proc/sysrq-trigger; }
+}
+
+countdown() {
+    local reason="$1" n key
+    clear 2>/dev/null || printf '\033c'
+    if [ "$reason" = "done" ]; then
+        printf '\n  Instalacja Zenit Linux została zakończona.\n'
+    else
+        printf '\n  Instalator Zenit Linux został zamknięty.\n'
+    fi
+    printf '  Naciśnij dowolny klawisz, aby anulować wyłączenie i zostać w konsoli.\n\n'
+    n="$SECS"
+    while [ "$n" -gt 0 ]; do
+        printf '\r\033[K  System wyłączy się za %d s...' "$n"
+        if read -rsn1 -t 1 key 2>/dev/null </dev/tty; then
+            printf '\n\n  Wyłączanie anulowane.\n'
+            echo abort > "$RESULT"
+            return 0
+        fi
+        # gdy brak terminala (read nie czeka), nie spalamy odliczania
+        [ -t 0 ] || sleep 1
+        n=$((n - 1))
+    done
+    printf '\r\033[K  Wyłączanie systemu...\n'
+    echo poweroff > "$RESULT"
+}
+
+if [ "${1:-}" = "--countdown" ]; then
+    countdown "${2:-cancel}"
+    exit 0
+fi
+
+reason="${1:-cancel}"
+rm -f "$RESULT"
+self="$(readlink -f "$0")"
+if command -v openvt >/dev/null 2>&1; then
+    # nowy wolny VT, przełączenie na niego; po zakończeniu odliczania wracamy na poprzedni
+    openvt -s -w -- "$self" --countdown "$reason"
+else
+    # brak openvt (pakiet kbd): odliczanie na tty1
+    command -v chvt >/dev/null 2>&1 && chvt 1
+    "$self" --countdown "$reason" </dev/tty1 >/dev/tty1 2>&1
+fi
+
+if [ "$(cat "$RESULT" 2>/dev/null)" = "abort" ]; then
+    command -v chvt >/dev/null 2>&1 && chvt 1
+    exit 0
+fi
+poweroff_now
+exit 0
