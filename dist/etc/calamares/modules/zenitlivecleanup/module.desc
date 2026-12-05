@@ -1,0 +1,7 @@
+---
+# Moduł typu "job" w Pythonie: po instalacji usuwa z docelowego systemu użytkownika live i autologin SDDM.
+type:      "job"
+name:      "zenitlivecleanup"
+interface: "python"
+script:    "main.py"
+noconfig:  true
