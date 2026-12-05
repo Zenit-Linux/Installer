@@ -1,0 +1,5 @@
+# Zenit Linux (obraz live). openSUSE łata SDDM tak, że [Autologin] User z sddm.conf.d jest IGNOROWANY, a użytkownika
+# autologinu bierze z DISPLAYMANAGER_AUTOLOGIN (pusty = brak autologinu → ekran logowania). zlb ustawia tu konto
+# z [live] user; zenitlivecleanup / zenitdesktopjob czyszczą ten klucz w zainstalowanym systemie.
+DISPLAYMANAGER="sddm"
+DISPLAYMANAGER_AUTOLOGIN="liveuser"
