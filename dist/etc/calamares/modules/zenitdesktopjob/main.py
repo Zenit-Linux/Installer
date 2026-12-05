@@ -114,7 +114,7 @@ def read_distro_conf(path=None):
 def zypper_install(root, pkgs, recommends=False):
     if not pkgs:
         return 0
-    cmd = ZYPPER + ["install", "--auto-agree-with-licenses", "--ignore-unknown"]
+    cmd = ZYPPER + ["install", "--auto-agree-with-licenses"]
     if not recommends:
         cmd.append("--no-recommends")
     cmd.extend(pkgs)
@@ -345,7 +345,14 @@ def execute(root, desktops, set_progress=lambda p: None):
     n = len(chosen)
     for i, d in enumerate(chosen):
         debug("Instaluję środowisko: %s" % d.get("name", d["id"]))
-        rc = zypper_install(root, d.get("packages", []), bool(d.get("recommends", False)))
+        pkgs = d.get("packages", [])
+        rec = bool(d.get("recommends", False))
+        rc = zypper_install(root, pkgs, rec)
+        if rc not in ZYPPER_OK and len(pkgs) > 1:
+            # bez --ignore-unknown (starszy zypper go nie zna) jedna nieznana nazwa psuje całą transakcję → po jednym pakiecie
+            results = [zypper_install(root, [p], rec) for p in pkgs]
+            if any(r in ZYPPER_OK for r in results):
+                rc = 0
         if rc not in ZYPPER_OK and i == 0:
             return (_t("Błąd instalacji środowiska %s") % d.get("name", d["id"]),
                     _t("zypper zakończył się kodem %d. Sprawdź połączenie z internetem i repozytoria.\n\n%s")
