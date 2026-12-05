@@ -66,26 +66,33 @@ przerywa odliczanie i wraca na tty1. Koniec udanej instalacji odróżnia znaczni
 
 ### Autologin SDDM
 
-`zz-zenit-installer.conf` (zlb) ustawia `User`, `Session=zenit-installer.desktop` i `Relogin=true`. Obraz nie ma systemd, więc `/etc/pam.d/sddm-autologin`
-to minimalny stos bez `pam_systemd`/`pam_nologin`/`pam_unix` (account); plik, jak reszta śladów live, usuwa `shellprocess@cleanup`. Przy problemach: `zenit-diag sddm`.
+**Uwaga (openSUSE):** pakiet `sddm` ma łatkę, która **nadpisuje** `[Autologin] User` z `sddm.conf.d` wartością
+`DISPLAYMANAGER_AUTOLOGIN` z `/etc/sysconfig/displaymanager` (pusta = brak autologinu → ekran logowania). Dlatego samo
+`zz-zenit-installer.conf` nie wystarcza. zlb zapisuje `DISPLAYMANAGER_AUTOLOGIN="<konto live>"` (`installer.zsharp`,
+`sysconfigDisplayManager`), `zenit-live-switch` robi to samo przy przełączaniu sesji, a po instalacji klucz czyści
+`zenitlivecleanup` (i `zenitdesktopjob`).
+
+`zz-zenit-installer.conf` ustawia `Session=zenit-installer.desktop` i `Relogin=true`. Obraz nie ma systemd, więc `/etc/pam.d/sddm-autologin`
+to minimalny stos bez `pam_systemd`/`pam_nologin`/`pam_unix` (account); plik, jak reszta śladów live, usuwa `shellprocess@cleanup`.
+Przy problemach: `zenit-diag sddm` (sprawdza m.in. zgodność `DISPLAYMANAGER_AUTOLOGIN` z kontem live).
 
 ## Wymagane pakiety w obrazie live
 
 `calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb; potrzebują go skrypty `/usr/bin/zenit-*`), `python3-PyYAML`, `python3-qt5` (ekran startowy),
 `zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager` + `NetworkManager-tui` (`nmcli`, `nmtui`), `wpa_supplicant` (Wi-Fi), `xterm`, `kbd` (`openvt`/`chvt`), `dracut`, `grub2`.
 
-## Moduł `zenitdesktopjob` (Python w Calamares)
+## Moduły `zenitdesktopjob` i `zenitlivecleanup` (Python w Calamares)
 
 Moduł typu *job* z interfejsem `python` (`module.desc` → `main.py`); nie wymaga żadnego dodatkowego interpretera ani binarki.
 `main.py` bierze z Global Storage `rootMountPoint` i `packagechooser_zenitdesktop` (awaryjnie `zenit_desktops`; id środowisk rozdzielone przecinkami, pierwsze = domyślne),
 wczytuje katalog środowisk z `desktops.json` obok skryptu (`data/desktops.yaml` → JSON; w `dist/` jest już wygenerowany)
-i w chroocie docelowego systemu: odświeża repozytoria (`zypper refresh`), instaluje pakiety wspólne X11/Wayland, pakiety wybranych
+i w chroocie docelowego systemu: odświeża repozytoria (`zypper refresh` z `--gpg-auto-import-keys` i ponowieniami; DNS kopiowany do chroota), instaluje pakiety bazowe (`base_packages`), pakiety wspólne X11/Wayland, pakiety wybranych
 środowisk oraz display manager, ustawia go (`update-alternatives`, `/etc/sysconfig/displaymanager`, włączenie usługi) i zapisuje wybór do
 `/etc/zenit/desktops`. Środowiska nieznane, placeholdery i niedostępne w bazie z `/etc/zenit/distro.conf` (`BASE`) są pomijane.
 Przy zenitd usługi włącza `zenitctl` i ustawiany jest `graphical.target`. Błąd instalacji pierwszego (domyślnego) środowiska
 jest zwracany Calamaresowi jako `(tytuł, opis)`; postęp raportuje `libcalamares.job.setprogress`.
 
-Testy: `tests/run.zsharp` (`python3 tests/test_bridge.py`; test `zenit-atomic-setup` wymaga dodatkowo `ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp`).
+Testy: `tests/run.sh` (`python3 tests/test_bridge.py`; test `zenit-atomic-setup` wymaga dodatkowo `ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp`).
 
 ## Tryby (ustawia zlb / workflow repozytorium Zenit; klucze w `/etc/zenit/distro.conf`)
 
@@ -110,3 +117,12 @@ YAML/Python/XML/Bash oraz sam build. Sprawdź kolejno:
 
 * **Układ repozytorium:** to archiwum zawiera gotowe `dist/` (bez `rootfs/`, `tools/`, `assets/`), więc `build.zsharp` kończy się czytelnym błędem; zlb nakłada `dist/` bezpośrednio. Logo (`zenit-logo.png`, `zenit-icon.png`) trzeba dodać do `dist/etc/calamares/branding/zenit/`.
 * **System atomowy** (`zenit-atomic-setup`) i działanie pod zenitd nie były uruchamiane w prawdziwej instalacji — zweryfikuj na VM.
+
+## Zmiany: błąd 106 i autologin
+
+* **Błąd „zypper --non-interactive update returned error code 106”:** powodował go moduł `packages` (backend `zypp` + `update_db: true`
+  = pełne `zypper update`, bez `resolv.conf` w chroocie i bez `--gpg-auto-import-keys`; każdy kod ≠ 0 jest dla Calamaresa fatalny).
+  Moduł usunięto z `sequence`; sieć, refresh i pakiety bazowe robi `zenitdesktopjob`. Kod 106 jest traktowany jako ostrzeżenie.
+  Błąd instalacji pokazuje teraz końcówkę wyjścia zypper.
+* **Usuwanie konta live:** `zenitlivecleanup` bierze nazwę z `LIVE_USER` (`removeuser` miał na sztywno `liveuser`).
+* **Znany drobiazg:** na ekranie powitalnym tekst listy wymagań jest ciemny na ciemnym tle (kolor ustawia sam Calamares; styl QSS go nie zmienia).
