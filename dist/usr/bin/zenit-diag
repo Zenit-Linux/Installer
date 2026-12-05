@@ -4,6 +4,9 @@
 # Wynik idzie na ekran i do /tmp/zenit-diag.txt (podgląd: less -S /tmp/zenit-diag.txt).
 # Krótsze ekrany do sfotografowania:  zenit-diag sddm | head -45
 OUT=/tmp/zenit-diag.txt
+# konto live z distro.conf (domyślnie liveuser; zlb ustawia np. "live")
+LIVEU="$(sed -n 's/^LIVE_USER=//p' /etc/zenit/distro.conf 2>/dev/null | head -n 1 | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+[ -n "$LIVEU" ] || LIVEU=liveuser
 SEC="${1:-all}"
 [ "$(id -u)" = 0 ] && SUDO="" || SUDO="sudo -n"
 
@@ -45,6 +48,10 @@ do_system() {
 do_sddm() {
     sec "SDDM: wymagane programy (xauth: SDDM nie wystartuje X bez /usr/bin/xauth)"
     chk sddm xauth Xorg X openbox xsetroot xset
+    sec "SDDM: DISPLAYMANAGER_AUTOLOGIN (openSUSE: ta wartość NADPISUJE [Autologin] User z sddm.conf.d; pusta = brak autologinu)"
+    run "grep -H '^DISPLAYMANAGER' /etc/sysconfig/displaymanager 2>&1"
+    al="$(sed -n 's/^DISPLAYMANAGER_AUTOLOGIN=//p' /etc/sysconfig/displaymanager 2>/dev/null | head -n 1 | tr -d '\"')"
+    [ "$al" = "$LIVEU" ] && echo "ok     DISPLAYMANAGER_AUTOLOGIN = $LIVEU" || echo "BŁĄD   DISPLAYMANAGER_AUTOLOGIN='$al', a konto live to '$LIVEU' → SDDM pokaże ekran logowania"
     sec "SDDM: stos PAM autologinu (etc ma pierwszeństwo przed /usr/lib/pam.d)"
     run "cat /etc/pam.d/sddm-autologin 2>/dev/null || cat /usr/lib/pam.d/sddm-autologin 2>/dev/null || echo 'BRAK sddm-autologin w PAM'"
     sec "SDDM: usługa i wersja"
@@ -59,8 +66,8 @@ do_sddm() {
     run "grep -H -E '^(Name|Exec|TryExec|Hidden|NoDisplay)=' /usr/share/xsessions/*.desktop"
     run "ls -l /usr/bin/zenit-installer-session"
     sec "SDDM: użytkownik live i PAM autologin"
-    run "id live; getent passwd live; getent group autologin nopasswdlogin"
-    run "$SUDO passwd -S live"
+    run "id $LIVEU; getent passwd $LIVEU; getent group autologin nopasswdlogin"
+    run "$SUDO passwd -S $LIVEU"
     run "ls -l /etc/pam.d/sddm* /usr/lib/pam.d/sddm*"
     run "cat /etc/pam.d/sddm-autologin 2>/dev/null || cat /usr/lib/pam.d/sddm-autologin"
     run "cat /var/lib/sddm/state.conf"
