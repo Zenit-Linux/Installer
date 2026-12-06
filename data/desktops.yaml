@@ -13,7 +13,7 @@ desktops:
    preview: {layout: top-bottom, accent: "#2E9AD6", wall: ["#16324F", "#2A7F8E"]}}
 - {id: wayfire, name: "Wayfire", session: "wayfire.desktop", type: "Wayland", dm: sddm,
    desc: "Kompozytor Wayland w stylu Compiza: efekty, animacje, wtyczki.",
-   packages: ["wayfire", "wcm", "wf-shell", "foot", "wofi"], bases: [tumbleweed, slowroll],
+   packages: ["wayfire", "wcm", "wf-shell", "foot", "wofi", "swaybg"], bases: [tumbleweed, slowroll],
    preview: {layout: top-dock, accent: "#E0A526", wall: ["#10243F", "#7B2D6B"]}}
 - {id: cosmic, name: "COSMIC", session: "cosmic.desktop", type: "Wayland", dm: sddm,
    desc: "Nowe środowisko System76 napisane w Rust. Kafelkowanie i klasyczny pulpit.",
@@ -46,7 +46,7 @@ desktops:
    preview: {layout: top-dock, accent: "#5294E2", wall: ["#1F2B47", "#4E6FAE"]}}
 - {id: enlightenment, name: "Enlightenment", session: "enlightenment.desktop", type: "X11 + Wayland", dm: sddm,
    desc: "Efektowny i bardzo oszczędny menedżer okien z półką (Shelf).",
-   packages: ["pattern:enlightenment"],
+   packages: ["pattern:enlightenment", "feh"],
    preview: {layout: minimal, accent: "#4CC9F0", wall: ["#0B132B", "#3A506B"]}}
 - {id: sway, name: "Sway", session: "sway.desktop", type: "Wayland", dm: sddm,
    desc: "Kafelkowy kompozytor Wayland zgodny z i3.",
@@ -54,7 +54,7 @@ desktops:
    preview: {layout: tiling, bar: top, accent: "#4C7899", wall: ["#101418", "#26333F"]}}
 - {id: hyprland, name: "Hyprland", session: "hyprland.desktop", type: "Wayland", dm: sddm,
    desc: "Kafelkowy kompozytor Wayland z płynnymi animacjami.",
-   packages: ["hyprland", "waybar", "foot", "wofi", "hyprpaper", "xdg-desktop-portal-hyprland"], bases: [tumbleweed, slowroll],
+   packages: ["hyprland", "waybar", "foot", "wofi", "hyprpaper", "xdg-desktop-portal-hyprland", "swaybg"], bases: [tumbleweed, slowroll],
    preview: {layout: tiling, bar: top, accent: "#33CCFF", wall: ["#1A1033", "#6D2E6E"]}}
 - {id: i3, name: "i3", session: "i3.desktop", type: "X11", dm: sddm,
    desc: "Klasyczny kafelkowy menedżer okien sterowany z klawiatury.",
@@ -70,7 +70,7 @@ desktops:
    preview: {layout: minimal, accent: "#3F8FD6", wall: ["#102A43", "#486581"]}}
 - {id: icewm, name: "IceWM", session: "icewm-session.desktop", type: "X11", dm: sddm,
    desc: "Lekki menedżer okien w stylu klasycznych pulpitów.",
-   packages: ["icewm", "pcmanfm"],
+   packages: ["icewm", "pcmanfm", "feh"],
    preview: {layout: panel-bottom, accent: "#7AA2C9", wall: ["#2F3E52", "#5D7B99"]}}
 - {id: jwm, name: "JWM", session: "jwm.desktop", type: "X11", dm: sddm,
    desc: "Joe's Window Manager – bardzo mały i szybki.",
@@ -86,7 +86,7 @@ desktops:
    preview: {layout: tiling, bar: top, accent: "#D96C75", wall: ["#161320", "#3A2E4F"]}}
 - {id: qtile, name: "Qtile", session: "qtile.desktop", type: "X11 + Wayland", dm: sddm,
    desc: "Kafelkowy menedżer okien w całości napisany i konfigurowany w Pythonie.",
-   packages: ["qtile", "rofi", "feh", "alacritty"], bases: [tumbleweed, slowroll],
+   packages: ["qtile", "rofi", "feh", "alacritty", "swaybg"], bases: [tumbleweed, slowroll],
    preview: {layout: tiling, bar: bottom, accent: "#4AA3A2", wall: ["#0F2027", "#2C5364"]}}
 - {id: labwc, name: "Labwc", session: "labwc.desktop", type: "Wayland", dm: sddm,
    desc: "Stosowy kompozytor Wayland inspirowany Openboxem.",
@@ -98,8 +98,23 @@ common:
   x11: ["xorg-x11-server", "xf86-input-libinput", "xrdb", "xsetroot"]
   wayland: ["xorg-x11-server-Xwayland"]
 # Pakiety bazowe instalowane zawsze (opcjonalne — brak/konflikt pojedynczego pakietu nie przerywa instalacji)
-base_packages: ["NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber", "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "firefox", "plymouth", "firewalld"]
+base_packages: ["NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber", "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "plymouth", "firewalld"]
 dm_packages:
   sddm: ["sddm", "sddm-qt6"]
   gdm: ["gdm"]
   lightdm: ["lightdm", "lightdm-gtk-greeter"]
+# Firefox NIE jest instalowany (zablokowany na czas instalacji i usunięty, gdyby wciągnął go pattern środowiska)
+lock_packages: ["MozillaFirefox", "MozillaFirefox-*"]
+# Aplikacje domyślne (instaluje je moduł zenitapps; pierwsza zainstalowana paczka z listy "packages" wygrywa, potem Flatpak z Flathub;
+# "desktop" = kandydaci na plik .desktop używany w domyślnych skojarzeniach, "mimes" = typy MIME/schematy ustawiane jako domyślne)
+apps:
+- {"id": "browser", "role": "Przeglądarka", "name": "Midori Browser", "packages": ["midori-browser"], "flatpak": "org.midori_browser.Midori", "desktop": ["midori-browser.desktop", "org.midori_browser.Midori.desktop", "midori.desktop", "io.astian.midori.desktop"], "mimes": ["x-scheme-handler/http", "x-scheme-handler/https", "x-scheme-handler/about", "x-scheme-handler/unknown", "text/html", "application/xhtml+xml"]}
+- {"id": "terminal", "role": "Terminal", "name": "kitty", "packages": ["kitty"], "flatpak": "", "desktop": ["kitty.desktop"], "mimes": ["x-scheme-handler/terminal"]}
+- {"id": "editor", "role": "Edytor tekstu", "name": "CudaText", "packages": ["cudatext", "cudatext-qt5", "cudatext-gtk2"], "flatpak": "io.github.cudatext.CudaText-Qt", "desktop": ["cudatext.desktop", "io.github.cudatext.CudaText-Qt.desktop", "cudatext-qt5.desktop"], "mimes": ["text/plain", "text/markdown", "text/x-log", "text/x-csrc", "text/x-chdr", "text/x-python", "text/x-shellscript", "text/css", "application/json", "application/xml", "application/x-shellscript"]}
+- {"id": "monitor", "role": "Monitorowanie", "name": "Monitorix", "packages": ["monitorix"], "flatpak": "", "tarball": {"page": "https://www.monitorix.org/downloads.html", "fallback_version": "3.16.0", "url": "https://www.monitorix.org/monitorix-{version}.tar.gz", "requires": ["perl", "perl-Config-General", "perl-DBI", "perl-HTTP-Server-Simple", "perl-IO-Socket-SSL", "perl-MailTools", "perl-MIME-Lite", "perl-XML-Simple", "perl-libwww-perl", "rrdtool", "gcc", "make"]}, "service": "monitorix", "desktop": [], "mimes": []}
+- {"id": "images", "role": "Zdjęcia", "name": "nomacs", "packages": ["nomacs"], "flatpak": "org.nomacs.ImageLounge", "desktop": ["org.nomacs.ImageLounge.desktop", "nomacs.desktop"], "mimes": ["image/png", "image/jpeg", "image/gif", "image/bmp", "image/webp", "image/tiff", "image/svg+xml", "image/x-icon", "image/avif", "image/heif"]}
+- {"id": "video", "role": "Filmy", "name": "mpv", "packages": ["mpv"], "flatpak": "io.mpv.Mpv", "desktop": ["mpv.desktop", "io.mpv.Mpv.desktop"], "mimes": ["video/mp4", "video/x-matroska", "video/webm", "video/mpeg", "video/x-msvideo", "video/quicktime", "video/ogg", "video/x-flv", "video/3gpp"]}
+- {"id": "music", "role": "Muzyka", "name": "DeaDBeeF", "packages": ["deadbeef"], "flatpak": "music.deadbeef.DeaDBeeF", "desktop": ["deadbeef.desktop", "music.deadbeef.DeaDBeeF.desktop"], "mimes": ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "audio/x-vorbis+ogg", "audio/mp4", "audio/x-opus+ogg", "audio/aac", "audio/x-ms-wma", "audio/x-mpegurl"]}
+- {"id": "files", "role": "Pliki", "name": "PCManFM", "packages": ["pcmanfm"], "flatpak": "", "desktop": ["pcmanfm.desktop"], "mimes": ["inode/directory"]}
+- {"id": "office", "role": "Dokumenty", "name": "LibreOffice", "packages": ["libreoffice", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress", "libreoffice-draw", "libreoffice-l10n-pl"], "flatpak": "org.libreoffice.LibreOffice", "desktop": ["libreoffice-writer.desktop", "org.libreoffice.LibreOffice.writer.desktop"], "mime_desktops": {"libreoffice-writer.desktop": ["application/vnd.oasis.opendocument.text", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/rtf"], "libreoffice-calc.desktop": ["application/vnd.oasis.opendocument.spreadsheet", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv"], "libreoffice-impress.desktop": ["application/vnd.oasis.opendocument.presentation", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]}, "mimes": [], "install_all": true}
+- {"id": "archives", "role": "Archiwa", "name": "PeaZip", "packages": ["peazip"], "flatpak": "io.github.peazip.PeaZip", "desktop": ["peazip.desktop", "io.github.peazip.PeaZip.desktop"], "mimes": ["application/zip", "application/x-7z-compressed", "application/x-tar", "application/gzip", "application/x-bzip2", "application/x-xz", "application/zstd", "application/vnd.rar", "application/x-rar", "application/x-compressed-tar", "application/x-bzip-compressed-tar", "application/x-xz-compressed-tar"]}
