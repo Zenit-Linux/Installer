@@ -1,7 +1,7 @@
 # Zenit Linux – instalator Calamares + tryb live
 
 Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodnych
-(Slowroll, Leap…). Złoto na ciepłej czerni – paleta wzięta z logo.
+(Slowroll, Leap…). Błękity na granatowej czerni – paleta wzięta z logo (pixel-art: księżyc nad górami).
 
 ## Co jest w środku
 
