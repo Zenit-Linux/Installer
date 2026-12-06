@@ -1,0 +1,11 @@
+---
+# Moduł typu "job" w Pythonie: zastępuje wbudowany `bootloader` Calamaresa.
+# Wbudowany moduł uruchamia `grub2-install` JEDEN raz i przy każdym kodzie ≠ 0 przerywa instalację bez pokazania
+# komunikatu błędu ("returned error code 1"). zenitbootloader sprawdza wymagania wstępne (/boot/efi, efivarfs,
+# efibootmgr, moduły GRUB), doinstalowuje brakujące pakiety, ponawia instalację w trybach awaryjnych
+# (--no-nvram, --removable) i w razie niepowodzenia pokazuje PRAWDZIWY komunikat grub2-install.
+type:      "job"
+name:      "zenitbootloader"
+interface: "python"
+script:    "main.py"
+noconfig:  true
