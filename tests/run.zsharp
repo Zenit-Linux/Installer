@@ -1,6 +1,8 @@
 #!/bin/sh
-# Testy Installera: mostek Calamares → Z# oraz zenit-atomic-setup.
-#   ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp tests/run.sh
+# Testy Installera: mostek Calamares → Z# (zenitdesktopjob), instalacja GRUB-a (zenitbootloader) oraz zenit-atomic-setup.
+#   ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp tests/run.zsharp
+# (test_bridge.zsharp to plik Pythona — nazwa z repozytorium zachowana; uruchamiamy go przez python3.)
 set -eu
 cd "$(dirname "$0")/.."
-exec python3 -W ignore tests/test_bridge.py -v
+python3 -W ignore tests/test_bridge.zsharp -v
+python3 -W ignore tests/test_bootloader.py -v
