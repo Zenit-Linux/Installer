@@ -14,6 +14,7 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Ekran wyboru środowisk z **podglądem** (wbudowany `packagechooser`) | `modules/packagechooser_zenitdesktop.conf`, `branding/zenit/previews/` |
 | Instalacja wybranych środowisk + display manager: moduł w **Pythonie** (`main.py`) | `dist/etc/calamares/modules/zenitdesktopjob/` |
 | Sesja Openbox na cały ekran + ekran startowy Instalacja/Live | `rootfs/usr/bin/zenit-*`, `rootfs/etc/zenit/openbox/` |
+| Instalacja GRUB-a (UEFI/BIOS) z kontrolą wymagań i trybami awaryjnymi | `dist/etc/calamares/modules/zenitbootloader/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
 ## Szybki start
@@ -79,7 +80,7 @@ Przy problemach: `zenit-diag sddm` (sprawdza m.in. zgodność `DISPLAYMANAGER_AU
 ## Wymagane pakiety w obrazie live
 
 `calamares` (Qt6, z modułami QML/Python), interpreter Z# (`zsi` + `zsc`, wbudowany w system przez zlb; potrzebują go skrypty `/usr/bin/zenit-*`), `python3-PyYAML`, `python3-qt5` (ekran startowy),
-`zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager` + `NetworkManager-tui` (`nmcli`, `nmtui`), `wpa_supplicant` (Wi-Fi), `xterm`, `kbd` (`openvt`/`chvt`), `dracut`, `grub2`.
+`zenity` (ekran wyboru; fallback: `yad`, którego nie ma w repozytoriach Tumbleweed), `openbox`, `sddm`, `sudo`, `xsetroot`, `NetworkManager` + `NetworkManager-tui` (`nmcli`, `nmtui`), `wpa_supplicant` (Wi-Fi), `xterm`, `kbd` (`openvt`/`chvt`), `dracut`, `grub2`, `grub2-x86_64-efi`, `grub2-i386-pc`, `efibootmgr`, `shim`.
 
 ## Moduły `zenitdesktopjob` i `zenitlivecleanup` (Python w Calamares)
 
@@ -126,3 +127,16 @@ YAML/Python/XML/Bash oraz sam build. Sprawdź kolejno:
   Błąd instalacji pokazuje teraz końcówkę wyjścia zypper.
 * **Usuwanie konta live:** `zenitlivecleanup` bierze nazwę z `LIVE_USER` (`removeuser` miał na sztywno `liveuser`).
 * **Znany drobiazg:** na ekranie powitalnym tekst listy wymagań jest ciemny na ciemnym tle (kolor ustawia sam Calamares; styl QSS go nie zmienia).
+
+## Zmiany: „Bootloader installation error” (grub2-install … returned error code 1)
+
+* **Przyczyna:** obraz jest budowany z `packages.recommends = false`, a `efibootmgr` nie był na liście pakietów. `grub2-install
+  --target=x86_64-efi` rejestruje wpis w NVRAM właśnie przez `efibootmgr`, więc bez niego (albo bez zamontowanego `efivarfs`
+  w chroocie) kończy się kodem 1. Wbudowany moduł `bootloader` Calamaresa uruchamia to polecenie raz i nie pokazuje powodu.
+* **Naprawa 1 (obraz):** `efibootmgr` dopisany do `packages/zlb.list` (repo Zenit), do szablonu `zlb init` i przykładu `minimal` (repo zlb).
+* **Naprawa 2 (instalator):** nowy moduł `zenitbootloader` zastępuje `bootloader` w `sequence`. Kolejno: sprawdza, że `/boot/efi`
+  jest zamontowane; doinstalowuje brakujące `grub2`, `grub2-<platforma>`, `efibootmgr`; montuje `efivarfs` w chroocie; próbuje
+  `grub2-install` (1) jak dotąd, (2) z `--no-nvram`, (3) z `--removable` (EFI/BOOT/BOOTX64.EFI); kopiuje fallback `EFI/BOOT`;
+  rejestruje wpis `efibootmgr` ręcznie; generuje `grub.cfg`; przy Secure Boot woła `shim-install`. Gdy wszystkie próby zawiodą,
+  okno błędu pokazuje **prawdziwe wyjście** `grub2-install`, a nie tylko „error code 1”.
+* **Testy:** `tests/test_bootloader.py` (uruchamiane przez `tests/run.zsharp`).
