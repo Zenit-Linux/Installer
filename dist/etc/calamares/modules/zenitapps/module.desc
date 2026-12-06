@@ -1,0 +1,8 @@
+---
+# Moduł typu "job" w Pythonie: instaluje aplikacje domyślne Zenit Linux (katalog "apps" w ../zenitdesktopjob/desktops.json),
+# usuwa/blokuje Firefoksa i ustawia aplikacje jako domyślne (skojarzenia MIME, przeglądarka, terminal).
+type:      "job"
+name:      "zenitapps"
+interface: "python"
+script:    "main.py"
+noconfig:  true
