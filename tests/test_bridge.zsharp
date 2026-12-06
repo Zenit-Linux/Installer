@@ -106,7 +106,8 @@ class BridgeRun(unittest.TestCase):
     def setUp(self):
         open(self.log, "w").close()
         self.root = tempfile.mkdtemp(prefix="root-", dir=self.tmp)
-        os.makedirs(self.root + "/etc")
+        os.makedirs(self.root + "/etc/zypp/repos.d")      # execute() odmawia pracy bez włączonego repozytorium zypper
+        open(self.root + "/etc/zypp/repos.d/test.repo", "w").write("[test]\nenabled=1\n")
         os.environ["PATH"] = os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"].replace(os.path.join(self.tmp, "bin") + os.pathsep, "")
         os.environ.pop("FAKE_RC", None)
 
@@ -123,7 +124,7 @@ class BridgeRun(unittest.TestCase):
         self.assertIn("pattern:kde_plasma", c)
         self.assertIn("pattern:xfce_basic", c)
         self.assertIn("sddm", c)
-        self.assertIn("systemctl enable display-manager.service", c)
+        self.assertIn("systemctl enable --force sddm.service", c)
         self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-2:], ["plasma", "xfce"])
         self.assertIn('DISPLAYMANAGER="sddm"', open(self.root + "/etc/sysconfig/displaymanager").read())
 
