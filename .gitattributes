@@ -1,0 +1,23 @@
+*.js linguist-detectable=true
+*.js linguist-documentation=false
+*.js linguist-language=JavaScript
+
+*.qss linguist-detectable=true
+*.qss linguist-documentation=false
+*.qss linguist-language=QML
+
+*.qml linguist-detectable=true
+*.qml linguist-documentation=false
+*.qml linguist-language=QML
+
+*.json linguist-detectable=true
+*.json linguist-documentation=false
+*.json linguist-language=JSON
+
+*.yml linguist-detectable=true
+*.yml linguist-documentation=false
+*.yml linguist-language=YAML
+
+*.conf linguist-detectable=true
+*.conf linguist-documentation=false
+*.conf linguist-language=YAML
