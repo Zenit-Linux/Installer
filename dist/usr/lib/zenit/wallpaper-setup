@@ -1,0 +1,162 @@
+#!/bin/sh
+# Zenit Linux — ustawienia systemowe domyślnej tapety. Uruchamiane w chroocie obrazu (zlb: hooks/60-wallpaper.sh) oraz w
+# docelowym systemie po instalacji środowisk (moduł Calamares zenitwallpaper). Idempotentne: można je wywołać wielokrotnie.
+#
+#   sh /usr/lib/zenit/wallpaper-setup            # w chroocie / w systemie
+#   ZENIT_ROOT=/mnt/root sh wallpaper-setup      # z zewnątrz (testy); bez chroot, pliki trafiają pod $ZENIT_ROOT
+#
+# Co robi (wszystko względem ZENIT_ROOT):
+#   1. sprawdza, że domyślna tapeta istnieje; tworzy alias /usr/share/backgrounds/zenit-default.png
+#   2. GNOME/Budgie/Cinnamon/MATE: systemowe nadpisanie schematu gsettings (zz-zenit-wallpaper.gschema.override) + kompilacja schematów
+#   3. LXQt (pcmanfm-qt) i LXDE (pcmanfm): domyślne ustawienia pulpitu w /etc/xdg
+#   4. Xfce: domyślne xfce4-desktop.xml (dla typowych nazw monitorów; resztę dopina zenit-wallpaper przez xfconf)
+#   5. Sway: /etc/sway/config.d/90-zenit-wallpaper.conf
+#   6. punkty startowe zenit-wallpaper dla pozostałych środowisk: autostart XDG, /etc/xprofile, /etc/profile.d,
+#      globalny autostart Openboxa / labwc / IceWM (bloki między znacznikami „zenit-wallpaper”, bez nadpisywania pakietów)
+# Plik tapety jest „źródłem prawdy” w /etc/zenit/wallpaper.conf (DEFAULT_WALLPAPER).
+set -u
+R="${ZENIT_ROOT:-}"
+CONF="$R/etc/zenit/wallpaper.conf"
+DEFAULT_WALLPAPER="/usr/share/wallpapers/Wallpaper6.png"
+WALLPAPER_ALIAS="/usr/share/backgrounds/zenit-default.png"
+[ -r "$CONF" ] && . "$CONF"
+WP="$DEFAULT_WALLPAPER"
+log() { echo "zenit-wallpaper-setup: $*"; }
+
+if [ ! -f "$R$WP" ]; then
+    log "BŁĄD: brak domyślnej tapety $R$WP"
+    exit 1
+fi
+
+# --- 1. alias
+mkdir -p "$R$(dirname "$WALLPAPER_ALIAS")"
+ln -sfn "$WP" "$R$WALLPAPER_ALIAS"
+
+# --- pomocnik: blok tekstu między znacznikami (dopisz lub podmień; plik zostaje w całości poza blokiem)
+BEGIN="# >>> zenit-wallpaper (zarządzane automatycznie) >>>"
+END="# <<< zenit-wallpaper <<<"
+put_block() { # plik tresc [dir-tworzenia-jeśli-brak=1]
+    f="$1"; body="$2"
+    mkdir -p "$(dirname "$f")"
+    [ -f "$f" ] || : > "$f"
+    tmp="$f.zenit-tmp"
+    awk -v b="$BEGIN" -v e="$END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip{print}' "$f" > "$tmp" && cat "$tmp" > "$f"
+    rm -f "$tmp"
+    { printf '%s\n%s\n%s\n' "$BEGIN" "$body" "$END"; } >> "$f"
+}
+
+# --- 2. gsettings (GNOME, Budgie, Cinnamon, MATE)
+SCH="$R/usr/share/glib-2.0/schemas"
+mkdir -p "$SCH"
+cat > "$SCH/zz-zenit-wallpaper.gschema.override" <<OVR
+[org.gnome.desktop.background]
+picture-uri='file://$WP'
+picture-uri-dark='file://$WP'
+picture-options='zoom'
+primary-color='#0A0F1C'
+
+[org.gnome.desktop.screensaver]
+picture-uri='file://$WP'
+picture-options='zoom'
+
+[org.cinnamon.desktop.background]
+picture-uri='file://$WP'
+picture-options='zoom'
+
+[org.mate.background]
+picture-filename='$WP'
+picture-options='zoom'
+OVR
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+    # bez --strict: brakujące schematy (nie każde środowisko jest zainstalowane) są pomijane z ostrzeżeniem
+    glib-compile-schemas "$SCH" >/dev/null 2>&1 || log "uwaga: glib-compile-schemas zgłosiło błąd"
+fi
+
+# --- 3. LXQt / LXDE
+mkdir -p "$R/etc/xdg/pcmanfm-qt/lxqt"
+cat > "$R/etc/xdg/pcmanfm-qt/lxqt/settings.conf" <<EOF2
+[Desktop]
+Wallpaper=$WP
+WallpaperMode=zoom
+BgColor=#0a0f1c
+EOF2
+mkdir -p "$R/etc/xdg/pcmanfm/LXDE"
+cat > "$R/etc/xdg/pcmanfm/LXDE/pcmanfm.conf" <<EOF2
+[desktop]
+wallpaper_mode=crop
+wallpaper_common=1
+wallpaper=$WP
+desktop_bg=#0a0f1c
+EOF2
+mkdir -p "$R/etc/xdg/pcmanfm/default"
+cat > "$R/etc/xdg/pcmanfm/default/pcmanfm.conf" <<EOF2
+[desktop]
+wallpaper_mode=crop
+wallpaper_common=1
+wallpaper=$WP
+desktop_bg=#0a0f1c
+EOF2
+
+# --- 4. Xfce
+XF="$R/etc/xdg/xfce4/xfconf/xfce-perchannel-xml"
+mkdir -p "$XF"
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<channel name="xfce4-desktop" version="1.0">'
+    echo '  <property name="backdrop" type="empty">'
+    echo '    <property name="screen0" type="empty">'
+    for m in monitor0 monitorVirtual-1 monitorVirtual1 monitorDP-1 monitorDP-2 monitorHDMI-1 monitorHDMI-A-1 monitoreDP-1 monitoreDP1 monitorLVDS-1 monitorVGA-1 monitorDisplayPort-0 monitorHDMI-A-0; do
+        echo "      <property name=\"$m\" type=\"empty\">"
+        echo '        <property name="workspace0" type="empty">'
+        echo '          <property name="color-style" type="int" value="0"/>'
+        echo '          <property name="image-style" type="int" value="5"/>'
+        echo "          <property name=\"last-image\" type=\"string\" value=\"$WP\"/>"
+        echo '        </property>'
+        echo '      </property>'
+    done
+    echo '    </property>'
+    echo '  </property>'
+    echo '</channel>'
+} > "$XF/xfce4-desktop.xml"
+
+# --- 5. Sway (domyślny config włącza /etc/sway/config.d/*)
+mkdir -p "$R/etc/sway/config.d"
+printf '# Zenit Linux — domyślna tapeta\noutput * bg %s fill\n' "$WP" > "$R/etc/sway/config.d/90-zenit-wallpaper.conf"
+
+# --- 6. punkty startowe zenit-wallpaper
+mkdir -p "$R/etc/xdg/autostart"
+cat > "$R/etc/xdg/autostart/zenit-wallpaper.desktop" <<'EOF2'
+[Desktop Entry]
+Type=Application
+Name=Zenit Linux — domyślna tapeta
+Comment=Ustawia domyślną tapetę Zenit Linux przy pierwszym logowaniu
+Exec=/usr/bin/zenit-wallpaper --wait
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-Phase=Applications
+X-KDE-autostart-after=panel
+OnlyShowIn=
+EOF2
+# OnlyShowIn z pustą wartością bywa źle interpretowane — usuń linię
+sed -i '/^OnlyShowIn=$/d' "$R/etc/xdg/autostart/zenit-wallpaper.desktop"
+
+# sesje X11 (SDDM/GDM/LightDM źródłują /etc/xprofile) — menedżery okien bez własnego autostartu XDG
+put_block "$R/etc/xprofile" '[ -x /usr/bin/zenit-wallpaper ] && ( /usr/bin/zenit-wallpaper --wait >/dev/null 2>&1 & )'
+# sesje Wayland i powłoki logowania: skrypt sam czeka na sesję graficzną i pilnuje jednej kopii
+mkdir -p "$R/etc/profile.d"
+cat > "$R/etc/profile.d/zenit-wallpaper.sh" <<'EOF2'
+# Zenit Linux — start zenit-wallpaper w sesjach graficznych (poza konsolą i instalatorem). Skrypt jest idempotentny.
+if [ -n "${XDG_SESSION_TYPE:-}" ] && [ "$XDG_SESSION_TYPE" != "tty" ] && [ -x /usr/bin/zenit-wallpaper ] \
+   && [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/zenit/wallpaper-applied-$(printf '%s' "${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}" | tr 'A-Z' 'a-z' | cut -d: -f1)" ]; then
+    case "${DESKTOP_SESSION:-}" in *zenit-installer*) ;; *) ( /usr/bin/zenit-wallpaper --wait >/dev/null 2>&1 & ) ;; esac
+fi
+EOF2
+# Openbox (openbox-session czyta /etc/xdg/openbox/autostart), labwc (/etc/xdg/labwc/autostart), IceWM (/etc/icewm/startup)
+put_block "$R/etc/xdg/openbox/autostart" '/usr/bin/zenit-wallpaper --wait &'
+put_block "$R/etc/xdg/labwc/autostart" '/usr/bin/zenit-wallpaper --wait >/dev/null 2>&1 &'
+mkdir -p "$R/etc/icewm"
+if [ ! -f "$R/etc/icewm/startup" ]; then printf '#!/bin/sh\n' > "$R/etc/icewm/startup"; chmod 0755 "$R/etc/icewm/startup"; fi
+put_block "$R/etc/icewm/startup" '/usr/bin/zenit-wallpaper --wait >/dev/null 2>&1 &'
+
+log "OK (tapeta: $WP)"
+exit 0
