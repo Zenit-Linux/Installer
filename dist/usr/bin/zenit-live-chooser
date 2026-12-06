@@ -20,9 +20,9 @@ safe="$(printf '%s' "$name" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
 # 1) zenity: „Zainstaluj" = przycisk OK (kod 0), pozostałe to extra-button (zenity wypisuje etykietę, kod 1);
 #    Esc / „Odśwież" = kod 1 bez etykiety → pusty wynik, ekran pojawi się ponownie (nigdy nie wyłącza komputera przypadkiem)
 if command -v zenity >/dev/null 2>&1; then
-    text="<span size='xx-large' weight='bold' foreground='#D4A93A'>${safe}</span>
+    text="<span size='xx-large' weight='bold' foreground='#74A4E3'>${safe}</span>
 
-<span foreground='#A99C74'>Co chcesz zrobić?</span>"
+<span foreground='#8FA6C8'>Co chcesz zrobić?</span>"
     set -- --question --title zenit-live-chooser --no-wrap --text "$text" \
            --ok-label "Zainstaluj" --cancel-label "Odśwież"
     [ -n "$live" ] && set -- "$@" --extra-button "Wypróbuj (tryb live)"
@@ -47,8 +47,8 @@ fi
 if command -v yad >/dev/null 2>&1; then
     set -- --title zenit-live-chooser --fullscreen --center --no-escape \
            --text-align center --buttons-layout center \
-           --text "<span size='xx-large' weight='bold' foreground='#D4A93A'>${safe}</span>
-<span foreground='#A99C74'>Co chcesz zrobić?</span>" \
+           --text "<span size='xx-large' weight='bold' foreground='#74A4E3'>${safe}</span>
+<span foreground='#8FA6C8'>Co chcesz zrobić?</span>" \
            --button "Zainstaluj:10"
     [ -n "$live" ] && set -- "$@" --button "Wypróbuj (tryb live):20"
     command -v nm-connection-editor >/dev/null 2>&1 && set -- "$@" --button "Sieć / Wi-Fi:nm-connection-editor"
