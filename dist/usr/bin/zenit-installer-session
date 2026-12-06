@@ -16,7 +16,7 @@ echo "== $(date '+%F %T') start sesji: user=$(id -un) DISPLAY=${DISPLAY:-} XAUTH
 
 export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Openbox
 
-xsetroot -solid '#0F0D08' || echo "uwaga: xsetroot niedostępny/nie powiódł się"
+xsetroot -solid '#0A0F1C' || echo "uwaga: xsetroot niedostępny/nie powiódł się"
 xset s off -dpms || echo "uwaga: xset niedostępny/nie powiódł się"
 
 if command -v openbox >/dev/null 2>&1; then
