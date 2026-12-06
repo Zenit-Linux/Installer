@@ -143,7 +143,7 @@ def draw_layout(cv, layout, bar, accent):
 def render(d):
     pv = d.get("preview") or {}
     wall = pv.get("wall") or ["#1B2A49", "#6A3C8F"]
-    accent = rgb(pv.get("accent") or "#D4A93A")
+    accent = rgb(pv.get("accent") or "#74A4E3")
     cv = Canvas(rgb(wall[0]), rgb(wall[-1]))
     draw_layout(cv, pv.get("layout", "minimal"), pv.get("bar", "top"), accent)
     # etykieta z nazwą środowiska (placeholder – podmieni ją prawdziwy zrzut ekranu)
