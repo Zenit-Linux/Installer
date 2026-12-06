@@ -1,0 +1,7 @@
+---
+# Moduł typu "job" w Pythonie: realizuje pole wyboru „Zaloguj automatycznie, bez pytania o hasło” z ekranu tworzenia użytkownika.
+type:      "job"
+name:      "zenitautologin"
+interface: "python"
+script:    "main.py"
+noconfig:  true
