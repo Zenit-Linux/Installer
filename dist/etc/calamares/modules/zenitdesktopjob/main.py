@@ -38,7 +38,7 @@ ZYPPER = ["zypper", "--non-interactive", "--gpg-auto-import-keys"]
 # Pakiety bazowe (dawniej try_install w packages.conf). Nadpisywane kluczem "base_packages" w desktops.json.
 DEFAULT_BASE_PACKAGES = [
     "NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber",
-    "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "firefox", "plymouth", "firewalld",
+    "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "plymouth", "firewalld",
 ]
 
 # ostatnie linie wyjścia ostatniego polecenia w chroocie (do komunikatu błędu pokazywanego w Calamaresie)
@@ -279,6 +279,38 @@ def configure_display_manager(root, dm):
         warning("Nie udało się włączyć usługi display managera " + dm)
 
 
+# Usługi, które MUSZĄ działać w zainstalowanym systemie. Samo zainstalowanie pakietu ich nie włącza, a przy zenitd moduł
+# `services-systemd` Calamaresa nic nie robi (brak systemctl) — wcześniej skutkiem było „NetworkManager service is not running”
+# w apletach sieci (zenit-network --ensure, który uruchamiał NM w locie, jest usuwany po instalacji razem z resztą śladów live).
+BASE_SERVICES = ["dbus", "NetworkManager", "bluetooth", "firewalld"]
+
+
+def enable_unit(root, unit):
+    """Włącza jednostkę w docelowym systemie (zenitd: zenitctl, systemd: systemctl). Zwraca True przy sukcesie."""
+    name = unit if "." in unit else unit + ".service"
+    if uses_zenitd(root):
+        return target_call(root, ["/usr/bin/zenitctl", "enable", name]) == 0
+    return target_call(root, ["systemctl", "enable", name]) == 0
+
+
+def enable_base_services(root):
+    """Włącza usługi bazowe; zwraca listę tych, których włączyć się nie udało (do logu)."""
+    failed = []
+    if not uses_zenitd(root):
+        target_call(root, ["systemctl", "disable", "wicked.service"])      # NetworkManager i wicked wykluczają się
+    for u in BASE_SERVICES:
+        if not enable_unit(root, u):
+            failed.append(u)
+            warning("nie udało się włączyć usługi %s" % u)
+    return failed
+
+
+def lock_unwanted(root, patterns):
+    """Blokada pakietów (np. Firefox) na czas instalacji środowisk — patterny środowisk potrafią je wciągnąć jako zalecane."""
+    if patterns:
+        target_call(root, ZYPPER + ["addlock"] + list(patterns))
+
+
 def execute(root, desktops, set_progress=lambda p: None):
     """Rdzeń modułu (bez Calamaresa, żeby dało się go testować).
     Zwraca None albo (tytuł, opis) – dokładnie to, czego Calamares oczekuje od run()."""
@@ -328,7 +360,9 @@ def execute(root, desktops, set_progress=lambda p: None):
         # (kod 106). Gdy nie działa żadne, błąd z końcówką logu zypper pokaże pierwsza instalacja pakietów.
         warning("zypper refresh nie powiódł się (kod %d) — kontynuuję: %s" % (rc, tail_text().replace("\n", " | ")))
 
-    # Pakiety bazowe (sieć, dźwięk, przeglądarka…) — opcjonalne: błąd pojedynczego pakietu nie przerywa instalacji
+    lock_unwanted(root, data.get("lock_packages") or [])
+
+    # Pakiety bazowe (sieć, dźwięk…) — opcjonalne: błąd pojedynczego pakietu nie przerywa instalacji
     zypper_install_tolerant(root, data.get("base_packages") or DEFAULT_BASE_PACKAGES)
     set_progress(0.12)
 
@@ -364,6 +398,7 @@ def execute(root, desktops, set_progress=lambda p: None):
     configure_display_manager(root, dm)
     if uses_zenitd(root):
         set_zenitd_graphical_target(root)
+    enable_base_services(root)
 
     # Zapamiętaj wybór (informacyjnie)
     try:
