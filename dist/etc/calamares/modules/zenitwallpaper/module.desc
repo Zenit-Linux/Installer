@@ -1,0 +1,8 @@
+---
+# Moduł typu "job" w Pythonie: dba, by w zainstalowanym systemie były tapety Zenit Linux i by domyślną była tapeta z
+# /etc/zenit/wallpaper.conf (DEFAULT_WALLPAPER) w każdym zainstalowanym środowisku graficznym.
+type:      "job"
+name:      "zenitwallpaper"
+interface: "python"
+script:    "main.py"
+noconfig:  true
