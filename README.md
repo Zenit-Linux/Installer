@@ -15,6 +15,8 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Instalacja wybranych środowisk + display manager: moduł w **Pythonie** (`main.py`) | `dist/etc/calamares/modules/zenitdesktopjob/` |
 | Sesja Openbox na cały ekran + ekran startowy Instalacja/Live | `rootfs/usr/bin/zenit-*`, `rootfs/etc/zenit/openbox/` |
 | Instalacja GRUB-a (UEFI/BIOS) z kontrolą wymagań i trybami awaryjnymi | `dist/etc/calamares/modules/zenitbootloader/` |
+| Aplikacje domyślne, usunięcie Firefoksa, usługi bazowe | `modules/zenitapps/`, `modules/zenitdesktopjob/` |
+| Domyślna tapeta (Wallpaper6.png) we wszystkich środowiskach | `dist/usr/lib/zenit/wallpaper-setup`, `dist/usr/bin/zenit-wallpaper`, `modules/zenitwallpaper/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
 ## Szybki start
@@ -76,6 +78,64 @@ przerywa odliczanie i wraca na tty1. Koniec udanej instalacji odróżnia znaczni
 `zz-zenit-installer.conf` ustawia `Session=zenit-installer.desktop` i `Relogin=true`. Obraz nie ma systemd, więc `/etc/pam.d/sddm-autologin`
 to minimalny stos bez `pam_systemd`/`pam_nologin`/`pam_unix` (account); plik, jak reszta śladów live, usuwa `shellprocess@cleanup`.
 Przy problemach: `zenit-diag sddm` (sprawdza m.in. zgodność `DISPLAYMANAGER_AUTOLOGIN` z kontem live).
+
+## Domyślna tapeta (Wallpaper6.png)
+
+Domyślną tapetą każdego zainstalowanego środowiska jest `/usr/share/wallpapers/Wallpaper6.png` (źródło prawdy:
+`dist/etc/zenit/wallpaper.conf`, klucz `DEFAULT_WALLPAPER`; same pliki dostarcza repozytorium Zenit w `includes.chroot/`).
+
+| Element | Rola |
+|---|---|
+| `dist/usr/lib/zenit/wallpaper-setup` | ustawienia **systemowe** (idempotentne, `ZENIT_ROOT=` do testów): alias `/usr/share/backgrounds/zenit-default.png`, nadpisanie gsettings (GNOME, Budgie, Cinnamon, MATE), domyślne ustawienia pulpitu LXQt/LXDE, `xfce4-desktop.xml`, `config.d` Sway, autostart XDG, `/etc/xprofile`, `/etc/profile.d`, globalny autostart Openbox/labwc/IceWM |
+| `dist/usr/bin/zenit-wallpaper` | ustawienie **użytkownika** przy pierwszym logowaniu, natywnym narzędziem środowiska (Plasma: `plasma-apply-wallpaperimage`/qdbus, gsettings, xfconf, `pcmanfm(-qt)`, `swaymsg`, `swaybg`, `feh`, cosmic-bg); jednorazowe (`~/.config/zenit/wallpaper-applied-<środowisko>`), pomija sesję instalatora |
+| moduł Calamares `zenitwallpaper` | po `zenitdesktopjob` i przed `shellprocess@atomic`: dokopiowuje tapety z systemu live, gdyby brakowało ich w docelowym, instaluje `feh`/`swaybg` (opcjonalnie) i uruchamia `wallpaper-setup` w chroocie |
+| `desktops.yaml/json` | `feh` (menedżery okien X11) i `swaybg` (kompozytory Wayland) dopisane tam, gdzie środowisko nie ma własnego narzędzia do tapety |
+
+Ręczne przywrócenie domyślnej tapety: `zenit-wallpaper --force`. Zmiana domyślnej: edytuj `DEFAULT_WALLPAPER` w `/etc/zenit/wallpaper.conf` (i uruchom `sh /usr/lib/zenit/wallpaper-setup`).
+
+**Nie zweryfikowane na prawdziwym systemie:** logika skryptów i modułu ma testy z atrapami narzędzi (`tests/test_bridge.zsharp`), ale
+żadne środowisko nie było uruchomione. Najmniej pewne są: Enlightenment (`enlightenment_remote -desktop-bg-add`), COSMIC (format
+plików cosmic-bg) oraz nazwy monitorów w domyślnym `xfce4-desktop.xml` (Xfce i tak dopina się przez `xfconf-query`).
+
+## Aplikacje domyślne i usługi (zenitapps)
+
+Katalog `apps` w `desktops.yaml/json` + moduł `zenitapps` (po `zenitdesktopjob`). **Firefox nie jest instalowany**: `zenitdesktopjob` blokuje
+`MozillaFirefox` na czas instalacji środowisk (patterny potrafią go wciągnąć), a `zenitapps` zdejmuje blokadę i usuwa go, gdyby mimo to trafił do systemu.
+
+| Rola | Aplikacja | Skąd |
+|---|---|---|
+| przeglądarka | Midori (astian) | pakiet `midori-browser` (jeśli jest w repozytoriach), inaczej Flatpak `org.midori_browser.Midori` |
+| terminal | kitty | `kitty` |
+| edytor tekstu | CudaText | `cudatext`, inaczej Flatpak `io.github.cudatext.CudaText-Qt` |
+| monitorowanie | Monitorix | `monitorix`, inaczej tarball z monitorix.org + `make install-systemd-all` (wg doc-opensuse), usługa włączana |
+| zdjęcia | nomacs | `nomacs` (Flatpak `org.nomacs.ImageLounge`) |
+| filmy | mpv | `mpv` |
+| muzyka | DeaDBeeF | `deadbeef` (Flatpak `music.deadbeef.DeaDBeeF`) |
+| pliki | PCManFM | `pcmanfm` |
+| dokumenty | LibreOffice | `libreoffice` + Writer/Calc/Impress/Draw + `libreoffice-l10n-pl` |
+| archiwa | PeaZip | `peazip` (Flatpak `io.github.peazip.PeaZip`) |
+
+Domyślne ustawia `write_defaults`: `/etc/xdg/mimeapps.list` (typy MIME i schematy http/https), `/etc/xdg/kdeglobals` (`BrowserApplication`,
+`TerminalApplication`), `/etc/xdg/xdg-terminals.list`, `/etc/profile.d/zenit-defaults.sh`. Używany jest plik `.desktop`, który faktycznie
+jest w systemie (rpm albo eksport Flatpaka), a wynik zapisuje `/etc/zenit/apps`. Aplikacje, których nie dało się zainstalować, są pomijane
+z ostrzeżeniem w logu Calamaresa (instalacja systemu trwa dalej). Zmiana składu aplikacji: edytuj `apps` w `data/desktops.yaml` i zbuduj `desktops.json`.
+
+**Nie zweryfikowane:** nazwy pakietów rpm poza oficjalnymi repozytoriami (midori-browser, cudatext, deadbeef, peazip) — w standardowych
+repozytoriach openSUSE ich nie potwierdziłem; w razie braku działa Flatpak (wymaga internetu i działającego `flatpak` w chroocie instalatora).
+
+### Usługi bazowe (NetworkManager)
+
+Aplet sieci pokazywał „NetworkManager service is not running”, bo w zainstalowanym systemie usługa nie była włączana: pakiet sam się nie
+włącza, `services-systemd` nic nie robi przy zenitd, a `zenit-network --ensure` (uruchamiał NM w locie w systemie live) jest po instalacji
+usuwany. `zenitdesktopjob` włącza teraz `dbus`, `NetworkManager`, `bluetooth` i `firewalld` (zenitd: `zenitctl enable`, systemd: `systemctl enable`,
+dodatkowo wyłącza `wicked`) i loguje ostrzeżenie dla każdej, której nie udało się włączyć.
+
+## Użytkownik, autologin i system plików
+
+* **Autologin:** na ekranie tworzenia użytkownika jest pole „Zaloguj automatycznie bez pytania o hasło” (domyślnie odznaczone; `users.conf` → `doAutologin: true` zaznacza je domyślnie).
+  Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
+  sesja = pierwsze wybrane środowisko, konto dostaje grupy `autologin`/`nopasswdlogin`.
+* **System plików:** zawsze Btrfs (`partition.conf`: `availableFileSystemTypes: ["btrfs"]`, `allowManualPartitioning: false`). Użytkownik wybiera tylko dysk i sposób instalacji; układ subwoluminów w `mount.conf`.
 
 ## Wymagane pakiety w obrazie live
 
