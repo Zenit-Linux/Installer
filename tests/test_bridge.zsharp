@@ -251,5 +251,359 @@ class AtomicSetup(unittest.TestCase):
         self.assertFalse(os.path.exists(root + "/etc/zenit/atomic.conf"))
 
 
+class WallpaperModule(unittest.TestCase):
+    """zenitwallpaper (moduł Calamares) + zenit-wallpaper + wallpaper-setup: domyślna tapeta Wallpaper6.png w każdym środowisku."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="zwall-")
+        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitwallpaper")
+        spec = importlib.util.spec_from_file_location("zenit_wallpaper", os.path.join(path, "main.py"))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.setup = os.path.join(ROOT, "dist/usr/lib/zenit/wallpaper-setup")
+        cls.user = os.path.join(ROOT, "dist/usr/bin/zenit-wallpaper")
+        os.makedirs(os.path.join(cls.tmp, "bin"))
+        cls.log = os.path.join(cls.tmp, "chroot.log")
+        fake = os.path.join(cls.tmp, "bin", "chroot")
+        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit 0\n' % cls.log)
+        os.chmod(fake, 0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def mkroot(self, with_wall=True, wall_files=("Wallpaper6.png",)):
+        r = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(r + "/etc/zenit")
+        shutil.copy(os.path.join(ROOT, "dist/etc/zenit/wallpaper.conf"), r + "/etc/zenit/wallpaper.conf")
+        if with_wall:
+            os.makedirs(r + "/usr/share/wallpapers")
+            for n in wall_files:
+                open(r + "/usr/share/wallpapers/" + n, "wb").write(b"\x89PNG\r\n\x1a\n" + n.encode())
+        return r
+
+    def test_module_desc_and_sequence(self):
+        desc = open(os.path.join(ROOT, "dist/etc/calamares/modules/zenitwallpaper/module.desc"), encoding="utf-8").read()
+        self.assertIn('interface: "python"', desc)
+        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
+        seq = settings[settings.index("sequence:"):]
+        self.assertLess(seq.index("zenitdesktopjob"), seq.index("zenitwallpaper"))    # po instalacji środowisk
+        self.assertLess(seq.index("zenitwallpaper"), seq.index("shellprocess@atomic"))  # przed root ro (atomic)
+
+    def test_default_is_wallpaper6(self):
+        conf = self.mod.read_conf(os.path.join(ROOT, "dist/etc/zenit/wallpaper.conf"))
+        self.assertEqual(conf["DEFAULT_WALLPAPER"], "/usr/share/wallpapers/Wallpaper6.png")
+
+    def test_missing_wallpapers_are_copied_from_live(self):
+        live = self.mkroot(wall_files=("Wallpaper.png", "Wallpaper6.png"))
+        target = self.mkroot(with_wall=False)
+        os.makedirs(target + "/usr/lib/zenit")
+        shutil.copy(self.setup, target + "/usr/lib/zenit/wallpaper-setup")
+        os.environ["PATH"] = os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"]
+        self.assertIsNone(self.mod.execute(target, live_root=live))
+        self.assertTrue(os.path.isfile(target + "/usr/share/wallpapers/Wallpaper6.png"))
+        self.assertTrue(os.path.isfile(target + "/usr/share/wallpapers/Wallpaper.png"))
+        self.assertIn("sh /usr/lib/zenit/wallpaper-setup", open(self.log).read())
+
+    def test_no_default_wallpaper_is_error(self):
+        live = self.mkroot(with_wall=False)
+        target = self.mkroot(with_wall=False)
+        err = self.mod.execute(target, live_root=live)
+        self.assertIsNotNone(err)
+        self.assertIn("Wallpaper6.png", err[1])
+
+    def test_setup_script_writes_system_defaults_and_is_idempotent(self):
+        r = self.mkroot()
+        for _ in range(2):
+            p = subprocess.run(["sh", self.setup], env=dict(os.environ, ZENIT_ROOT=r), capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        wp = "/usr/share/wallpapers/Wallpaper6.png"
+        self.assertEqual(os.readlink(r + "/usr/share/backgrounds/zenit-default.png"), wp)
+        ov = open(r + "/usr/share/glib-2.0/schemas/zz-zenit-wallpaper.gschema.override").read()
+        for schema in ("org.gnome.desktop.background", "org.cinnamon.desktop.background", "org.mate.background"):
+            self.assertIn("[" + schema + "]", ov)
+        self.assertIn("Wallpaper6.png", ov)
+        self.assertIn("Wallpaper=" + wp, open(r + "/etc/xdg/pcmanfm-qt/lxqt/settings.conf").read())
+        self.assertIn("wallpaper=" + wp, open(r + "/etc/xdg/pcmanfm/LXDE/pcmanfm.conf").read())
+        self.assertIn("output * bg " + wp, open(r + "/etc/sway/config.d/90-zenit-wallpaper.conf").read())
+        import xml.dom.minidom
+        xml.dom.minidom.parse(r + "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml")
+        for f in ("/etc/xprofile", "/etc/xdg/openbox/autostart", "/etc/xdg/labwc/autostart", "/etc/icewm/startup"):
+            self.assertEqual(open(r + f).read().count(">>> zenit-wallpaper"), 1, f)     # blok nie dubluje się
+        self.assertIn("Exec=/usr/bin/zenit-wallpaper", open(r + "/etc/xdg/autostart/zenit-wallpaper.desktop").read())
+
+    def test_setup_script_fails_without_wallpaper(self):
+        r = self.mkroot(with_wall=False)
+        p = subprocess.run(["sh", self.setup], env=dict(os.environ, ZENIT_ROOT=r), capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+
+    def run_user(self, home, desktop, extra_env=None):
+        env = {"PATH": os.path.join(home, "bin") + ":/usr/bin:/bin", "HOME": home, "XDG_CONFIG_HOME": home + "/cfg",
+               "XDG_RUNTIME_DIR": home, "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": desktop,
+               "ZENIT_WALLPAPER_CONF": home + "/w.conf"}
+        env.update(extra_env or {})
+        return subprocess.run(["sh", self.user, "--wait"], env=env, capture_output=True, text=True)
+
+    def mkhome(self, tools):
+        h = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(h + "/bin")
+        wp = h + "/Wallpaper6.png"
+        open(wp, "wb").write(b"x")
+        open(h + "/w.conf", "w").write('DEFAULT_WALLPAPER="%s"\n' % wp)
+        for t in tools + ["xset"]:
+            open(h + "/bin/" + t, "w").write('#!/bin/sh\necho "%s $@" >> %s/calls\nexit 0\n' % (t, h))
+            os.chmod(h + "/bin/" + t, 0o755)
+        return h
+
+    def calls(self, h):
+        try:
+            return open(h + "/calls").read().replace("xset q\n", "")
+        except OSError:
+            return ""
+
+    def test_user_script_per_desktop(self):
+        cases = {"KDE": "plasma-apply-wallpaperimage", "GNOME": "gsettings", "Budgie:GNOME": "gsettings",
+                 "X-Cinnamon": "gsettings", "MATE": "gsettings", "LXQt": "pcmanfm-qt", "LXDE": "pcmanfm",
+                 "i3": "feh", "Openbox": "feh", "bspwm": "feh", "awesome": "feh", "fluxbox": "feh", "IceWM": "feh",
+                 "JWM": "feh", "Qtile": "feh", "Enlightenment": "feh"}
+        for de, tool in cases.items():
+            h = self.mkhome([tool])
+            self.assertEqual(self.run_user(h, de).returncode, 0, de)
+            self.assertIn("Wallpaper6.png", self.calls(h), de)
+            self.assertTrue(any(f.startswith("wallpaper-applied-") for f in os.listdir(h + "/cfg/zenit")), de)
+
+    def test_user_script_is_one_shot_and_skips_installer_session(self):
+        h = self.mkhome(["feh"])
+        self.run_user(h, "i3")
+        n = len(self.calls(h).splitlines())
+        self.run_user(h, "i3")                                    # drugi raz: znacznik → brak wywołań
+        self.assertEqual(len(self.calls(h).splitlines()), n)
+        h2 = self.mkhome(["feh"])
+        self.run_user(h2, "Openbox", {"DESKTOP_SESSION": "zenit-installer"})
+        self.assertEqual(self.calls(h2), "")
+
+    def test_user_script_wayland_wm_uses_swaybg(self):
+        h = self.mkhome(["swaybg"])
+        os.makedirs(h + "/run")
+        sock = h + "/wl0"
+        import socket
+        srv = socket.socket(socket.AF_UNIX); srv.bind(sock); srv.listen(1)
+        try:
+            self.run_user(h, "Hyprland", {"WAYLAND_DISPLAY": sock, "DISPLAY": ""})
+        finally:
+            srv.close()
+        self.assertIn("swaybg -i", self.calls(h))
+
+    def test_catalogue_has_wallpaper_helpers_for_wm_without_wallpaper_tool(self):
+        cat = {d["id"]: d["packages"] for d in json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))["desktops"]}
+        for wm in ("i3", "openbox", "fluxbox", "icewm", "jwm", "awesome", "bspwm", "qtile", "enlightenment"):
+            self.assertIn("feh", cat[wm], wm)
+        for wm in ("sway", "labwc", "hyprland", "wayfire", "qtile"):
+            self.assertIn("swaybg", cat[wm], wm)
+
+
+class AutologinAndFilesystem(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="zauto-")
+        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitautologin")
+        spec = importlib.util.spec_from_file_location("zenit_autologin", os.path.join(path, "main.py"))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.cat = os.path.join(MOD, "desktops.json")
+        os.makedirs(os.path.join(cls.tmp, "bin"))
+        cls.log = os.path.join(cls.tmp, "chroot.log")
+        fake = os.path.join(cls.tmp, "bin", "chroot")
+        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit 0\n' % cls.log)
+        os.chmod(fake, 0o755)
+        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def mkroot(self, desktops):
+        r = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(r + "/etc/zenit")
+        open(r + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/bin/bash\n")
+        open(r + "/etc/zenit/desktops", "w").write("# wybór\n" + "\n".join(desktops) + "\n")
+        open(r + "/etc/sysconfig_dummy", "w").close()
+        return r
+
+    def test_module_is_in_sequence_after_live_cleanup(self):
+        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
+        seq = settings[settings.index("sequence:"):]
+        self.assertLess(seq.index("zenitlivecleanup"), seq.index("zenitautologin"))
+        self.assertLess(seq.index("zenitautologin"), seq.index("umount"))
+
+    def test_unchecked_changes_nothing(self):
+        r = self.mkroot(["plasma"])
+        self.assertIsNone(self.mod.execute(r, "", self.cat))
+        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d"))
+        self.assertFalse(os.path.exists(r + "/etc/sysconfig/displaymanager"))
+
+    def test_sddm_autologin_uses_first_chosen_session(self):
+        r = self.mkroot(["xfce", "plasma"])
+        os.makedirs(r + "/etc/sysconfig")
+        open(r + "/etc/sysconfig/displaymanager", "w").write('DISPLAYMANAGER="sddm"\nDISPLAYMANAGER_AUTOLOGIN=""\n')
+        for _ in range(2):
+            self.assertIsNone(self.mod.execute(r, "ala", self.cat))
+        c = open(r + "/etc/sddm.conf.d/zz-zenit-autologin.conf").read()
+        self.assertIn("User=ala", c); self.assertIn("Session=xfce.desktop", c); self.assertIn("Relogin=false", c)
+        dm = open(r + "/etc/sysconfig/displaymanager").read()
+        self.assertEqual(dm.count("DISPLAYMANAGER_AUTOLOGIN="), 1)
+        self.assertIn('DISPLAYMANAGER_AUTOLOGIN="ala"', dm)
+        self.assertIn("usermod -aG autologin ala", open(self.log).read())
+
+    def test_gdm_autologin(self):
+        r = self.mkroot(["gnome"])
+        os.makedirs(r + "/etc/gdm")
+        open(r + "/etc/gdm/custom.conf", "w").write("[daemon]\n# AutomaticLoginEnable=true\n#AutomaticLogin=user1\nWaylandEnable=true\n\n[security]\n")
+        self.assertIsNone(self.mod.execute(r, "ala", self.cat))
+        c = open(r + "/etc/gdm/custom.conf").read()
+        self.assertIn("AutomaticLoginEnable=true", c); self.assertIn("AutomaticLogin=ala", c)
+        self.assertIn("WaylandEnable=true", c); self.assertIn("[security]", c)
+        self.assertEqual(c.count("AutomaticLogin="), 1)
+        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d/zz-zenit-autologin.conf"))
+
+    def test_unknown_or_invalid_user_is_skipped(self):
+        r = self.mkroot(["plasma"])
+        self.assertIsNone(self.mod.execute(r, "nieistnieje", self.cat))
+        self.assertIsNone(self.mod.execute(r, "ala; rm -rf /", self.cat))
+        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d"))
+
+    def test_partitioning_is_btrfs_only(self):
+        t = open(os.path.join(ROOT, "dist/etc/calamares/modules/partition.conf"), encoding="utf-8").read()
+        lines = [l.split("#")[0].strip() for l in t.splitlines()]
+        self.assertIn('availableFileSystemTypes: [ "btrfs" ]', lines)
+        self.assertTrue(any(l.replace(" ", "") == 'defaultFileSystemType:"btrfs"' for l in lines))
+        self.assertIn("allowManualPartitioning: false", lines)
+        self.assertNotIn("ext4", "".join(lines)); self.assertNotIn("xfs", "".join(lines))
+
+
+class AppsAndServices(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="zapps-")
+        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitapps")
+        spec = importlib.util.spec_from_file_location("zenit_apps", os.path.join(path, "main.py"))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+        cls.cat = os.path.join(MOD, "desktops.json")
+        cls.data = json.load(open(cls.cat, encoding="utf-8"))
+        os.makedirs(os.path.join(cls.tmp, "bin"))
+        cls.log = os.path.join(cls.tmp, "chroot.log")
+        fake = os.path.join(cls.tmp, "bin", "chroot")
+        # atrapa: rpm -q zwraca kod z FAKE_RPM (domyślnie 1 = brak pakietu), reszta FAKE_RC (domyślnie 0)
+        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\ncase "$2" in rpm) exit ${FAKE_RPM:-1};; esac\nexit ${FAKE_RC:-0}\n' % cls.log)
+        os.chmod(fake, 0o755)
+        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        open(self.log, "w").close()
+        for k in ("FAKE_RC", "FAKE_RPM"):
+            os.environ.pop(k, None)
+        self.root = tempfile.mkdtemp(dir=self.tmp)
+
+    def calls(self):
+        return open(self.log).read()
+
+    def add_desktop(self, name, d="/usr/share/applications"):
+        os.makedirs(self.root + d, exist_ok=True)
+        open(self.root + d + "/" + name, "w").write("[Desktop Entry]\n")
+
+    def test_catalogue_has_all_requested_apps_and_no_firefox(self):
+        ids = [a["id"] for a in self.data["apps"]]
+        self.assertEqual(ids, ["browser", "terminal", "editor", "monitor", "images", "video", "music", "files", "office", "archives"])
+        self.assertNotIn("firefox", self.data["base_packages"])
+        self.assertIn("MozillaFirefox", self.data["lock_packages"])
+        pk = {a["id"]: a["packages"] for a in self.data["apps"]}
+        self.assertIn("midori-browser", pk["browser"]); self.assertIn("kitty", pk["terminal"]); self.assertIn("cudatext", pk["editor"])
+        self.assertIn("nomacs", pk["images"]); self.assertIn("mpv", pk["video"]); self.assertIn("deadbeef", pk["music"])
+        self.assertIn("pcmanfm", pk["files"]); self.assertIn("libreoffice", pk["office"]); self.assertIn("peazip", pk["archives"])
+        self.assertNotIn("firefox", open(os.path.join(MOD, "main.py"), encoding="utf-8").read().split("DEFAULT_BASE_PACKAGES")[1].split("]")[0])
+
+    def test_install_defaults_written_for_installed_apps(self):
+        for n in ("midori-browser.desktop", "kitty.desktop", "cudatext.desktop", "org.nomacs.ImageLounge.desktop", "mpv.desktop",
+                  "deadbeef.desktop", "pcmanfm.desktop", "peazip.desktop", "libreoffice-writer.desktop", "libreoffice-calc.desktop",
+                  "libreoffice-impress.desktop"):
+            self.add_desktop(n)
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
+        self.assertIsNone(self.mod.execute(self.root, self.cat))
+        mime = open(self.root + "/etc/xdg/mimeapps.list").read()
+        self.assertIn("[Default Applications]", mime)
+        for line in ("x-scheme-handler/https=midori-browser.desktop", "text/plain=cudatext.desktop", "image/png=org.nomacs.ImageLounge.desktop",
+                     "video/mp4=mpv.desktop", "audio/flac=deadbeef.desktop", "inode/directory=pcmanfm.desktop",
+                     "application/zip=peazip.desktop", "application/vnd.oasis.opendocument.text=libreoffice-writer.desktop",
+                     "text/csv=libreoffice-calc.desktop", "application/vnd.ms-powerpoint=libreoffice-impress.desktop"):
+            self.assertIn(line, mime)
+        kde = open(self.root + "/etc/xdg/kdeglobals").read()
+        self.assertIn("[General]", kde); self.assertIn("BrowserApplication=midori-browser.desktop", kde); self.assertIn("TerminalApplication=kitty", kde)
+        self.assertIn("kitty.desktop", open(self.root + "/etc/xdg/xdg-terminals.list").read())
+        self.assertIn("TERMINAL=kitty", open(self.root + "/etc/profile.d/zenit-defaults.sh").read())
+        c = self.calls()
+        for pkg in ("midori-browser", "kitty", "cudatext", "nomacs", "mpv", "deadbeef", "pcmanfm", "peazip", "libreoffice"):
+            self.assertIn(pkg, c)
+        self.assertIn("removelock MozillaFirefox", c)
+        self.assertTrue(os.path.isfile(self.root + "/etc/zenit/apps"))
+
+    def test_flatpak_fallback_when_rpm_missing(self):
+        os.environ["FAKE_RC"] = "104"                            # zypper: brak pakietu
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
+        self.assertIsNone(self.mod.execute(self.root, self.cat))
+        c = self.calls()
+        self.assertIn("flatpak remote-add --system --if-not-exists flathub", c)
+        self.assertIn("flathub org.midori_browser.Midori", c)
+        self.assertIn("flathub io.github.cudatext.CudaText-Qt", c)
+
+    def test_failed_apps_do_not_fail_install_and_missing_desktops_are_skipped(self):
+        os.environ["FAKE_RC"] = "104"
+        self.assertIsNone(self.mod.execute(self.root, self.cat))      # brak flatpaka i pakietów: tylko ostrzeżenia
+        self.assertNotIn("[Default Applications]", open(self.root + "/etc/xdg/mimeapps.list").read() if os.path.exists(self.root + "/etc/xdg/mimeapps.list") else "")
+        self.assertIn("browser = brak", open(self.root + "/etc/zenit/apps").read())
+
+    def test_firefox_removed_when_present(self):
+        os.environ["FAKE_RPM"] = "0"                             # rpm -q: zainstalowany
+        self.mod.drop_firefox(self.root, ["MozillaFirefox"])
+        self.assertIn("remove MozillaFirefox", self.calls())
+
+    def test_ini_set_preserves_other_content(self):
+        p = self.root + "/x.ini"
+        open(p, "w").write("[A]\nk=1\n\n[General]\nBrowserApplication=old\nkeep=yes\n\n[Z]\nz=1\n")
+        self.mod.ini_set(p, "General", {"BrowserApplication": "new.desktop", "TerminalApplication": "kitty"})
+        self.mod.ini_set(p, "General", {"BrowserApplication": "new.desktop"})
+        t = open(p).read()
+        self.assertEqual(t.count("BrowserApplication"), 1); self.assertIn("BrowserApplication=new.desktop", t)
+        for keep in ("[A]", "k=1", "keep=yes", "[Z]", "z=1", "TerminalApplication=kitty"):
+            self.assertIn(keep, t)
+
+    def test_module_in_sequence_after_desktops(self):
+        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
+        seq = settings[settings.index("sequence:"):]
+        self.assertLess(seq.index("zenitdesktopjob"), seq.index("zenitapps"))
+        self.assertLess(seq.index("zenitapps"), seq.index("shellprocess@atomic"))
+
+    def test_base_services_enabled_systemd_and_zenitd(self):
+        spec = importlib.util.spec_from_file_location("zenit_bridge2", os.path.join(MOD, "main.py"))
+        br = importlib.util.module_from_spec(spec); spec.loader.exec_module(br)
+        self.assertEqual(br.enable_base_services(self.root), [])
+        c = self.calls()
+        for u in ("dbus.service", "NetworkManager.service", "bluetooth.service", "firewalld.service"):
+            self.assertIn("systemctl enable " + u, c)
+        open(self.log, "w").close()
+        os.makedirs(self.root + "/usr/lib/zenit"); open(self.root + "/usr/lib/zenit/zenitd", "w").close()
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/zenitctl", "w").close()
+        self.assertEqual(br.enable_base_services(self.root), [])
+        c = self.calls()
+        self.assertIn("zenitctl enable NetworkManager.service", c); self.assertNotIn("systemctl enable", c)
+        os.environ["FAKE_RC"] = "1"
+        self.assertEqual(br.enable_base_services(self.root), br.BASE_SERVICES)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
