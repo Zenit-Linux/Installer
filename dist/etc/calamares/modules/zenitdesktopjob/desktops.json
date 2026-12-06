@@ -71,7 +71,8 @@
         "wcm",
         "wf-shell",
         "foot",
-        "wofi"
+        "wofi",
+        "swaybg"
       ],
       "bases": [
         "tumbleweed",
@@ -245,7 +246,8 @@
       "dm": "sddm",
       "desc": "Efektowny i bardzo oszczędny menedżer okien z półką (Shelf).",
       "packages": [
-        "pattern:enlightenment"
+        "pattern:enlightenment",
+        "feh"
       ],
       "preview": {
         "layout": "minimal",
@@ -298,7 +300,8 @@
         "foot",
         "wofi",
         "hyprpaper",
-        "xdg-desktop-portal-hyprland"
+        "xdg-desktop-portal-hyprland",
+        "swaybg"
       ],
       "bases": [
         "tumbleweed",
@@ -395,7 +398,8 @@
       "desc": "Lekki menedżer okien w stylu klasycznych pulpitów.",
       "packages": [
         "icewm",
-        "pcmanfm"
+        "pcmanfm",
+        "feh"
       ],
       "preview": {
         "layout": "panel-bottom",
@@ -488,7 +492,8 @@
         "qtile",
         "rofi",
         "feh",
-        "alacritty"
+        "alacritty",
+        "swaybg"
       ],
       "bases": [
         "tumbleweed",
@@ -566,8 +571,266 @@
     "xdg-user-dirs",
     "xdg-desktop-portal",
     "flatpak",
-    "firefox",
     "plymouth",
     "firewalld"
+  ],
+  "apps": [
+    {
+      "id": "browser",
+      "role": "Przeglądarka",
+      "name": "Midori Browser",
+      "packages": [
+        "midori-browser"
+      ],
+      "flatpak": "org.midori_browser.Midori",
+      "desktop": [
+        "midori-browser.desktop",
+        "org.midori_browser.Midori.desktop",
+        "midori.desktop",
+        "io.astian.midori.desktop"
+      ],
+      "mimes": [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "x-scheme-handler/about",
+        "x-scheme-handler/unknown",
+        "text/html",
+        "application/xhtml+xml"
+      ]
+    },
+    {
+      "id": "terminal",
+      "role": "Terminal",
+      "name": "kitty",
+      "packages": [
+        "kitty"
+      ],
+      "flatpak": "",
+      "desktop": [
+        "kitty.desktop"
+      ],
+      "mimes": [
+        "x-scheme-handler/terminal"
+      ]
+    },
+    {
+      "id": "editor",
+      "role": "Edytor tekstu",
+      "name": "CudaText",
+      "packages": [
+        "cudatext",
+        "cudatext-qt5",
+        "cudatext-gtk2"
+      ],
+      "flatpak": "io.github.cudatext.CudaText-Qt",
+      "desktop": [
+        "cudatext.desktop",
+        "io.github.cudatext.CudaText-Qt.desktop",
+        "cudatext-qt5.desktop"
+      ],
+      "mimes": [
+        "text/plain",
+        "text/markdown",
+        "text/x-log",
+        "text/x-csrc",
+        "text/x-chdr",
+        "text/x-python",
+        "text/x-shellscript",
+        "text/css",
+        "application/json",
+        "application/xml",
+        "application/x-shellscript"
+      ]
+    },
+    {
+      "id": "monitor",
+      "role": "Monitorowanie",
+      "name": "Monitorix",
+      "packages": [
+        "monitorix"
+      ],
+      "flatpak": "",
+      "tarball": {
+        "page": "https://www.monitorix.org/downloads.html",
+        "fallback_version": "3.16.0",
+        "url": "https://www.monitorix.org/monitorix-{version}.tar.gz",
+        "requires": [
+          "perl",
+          "perl-Config-General",
+          "perl-DBI",
+          "perl-HTTP-Server-Simple",
+          "perl-IO-Socket-SSL",
+          "perl-MailTools",
+          "perl-MIME-Lite",
+          "perl-XML-Simple",
+          "perl-libwww-perl",
+          "rrdtool",
+          "gcc",
+          "make"
+        ]
+      },
+      "service": "monitorix",
+      "desktop": [],
+      "mimes": []
+    },
+    {
+      "id": "images",
+      "role": "Zdjęcia",
+      "name": "nomacs",
+      "packages": [
+        "nomacs"
+      ],
+      "flatpak": "org.nomacs.ImageLounge",
+      "desktop": [
+        "org.nomacs.ImageLounge.desktop",
+        "nomacs.desktop"
+      ],
+      "mimes": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/bmp",
+        "image/webp",
+        "image/tiff",
+        "image/svg+xml",
+        "image/x-icon",
+        "image/avif",
+        "image/heif"
+      ]
+    },
+    {
+      "id": "video",
+      "role": "Filmy",
+      "name": "mpv",
+      "packages": [
+        "mpv"
+      ],
+      "flatpak": "io.mpv.Mpv",
+      "desktop": [
+        "mpv.desktop",
+        "io.mpv.Mpv.desktop"
+      ],
+      "mimes": [
+        "video/mp4",
+        "video/x-matroska",
+        "video/webm",
+        "video/mpeg",
+        "video/x-msvideo",
+        "video/quicktime",
+        "video/ogg",
+        "video/x-flv",
+        "video/3gpp"
+      ]
+    },
+    {
+      "id": "music",
+      "role": "Muzyka",
+      "name": "DeaDBeeF",
+      "packages": [
+        "deadbeef"
+      ],
+      "flatpak": "music.deadbeef.DeaDBeeF",
+      "desktop": [
+        "deadbeef.desktop",
+        "music.deadbeef.DeaDBeeF.desktop"
+      ],
+      "mimes": [
+        "audio/mpeg",
+        "audio/flac",
+        "audio/ogg",
+        "audio/x-wav",
+        "audio/x-vorbis+ogg",
+        "audio/mp4",
+        "audio/x-opus+ogg",
+        "audio/aac",
+        "audio/x-ms-wma",
+        "audio/x-mpegurl"
+      ]
+    },
+    {
+      "id": "files",
+      "role": "Pliki",
+      "name": "PCManFM",
+      "packages": [
+        "pcmanfm"
+      ],
+      "flatpak": "",
+      "desktop": [
+        "pcmanfm.desktop"
+      ],
+      "mimes": [
+        "inode/directory"
+      ]
+    },
+    {
+      "id": "office",
+      "role": "Dokumenty",
+      "name": "LibreOffice",
+      "packages": [
+        "libreoffice",
+        "libreoffice-writer",
+        "libreoffice-calc",
+        "libreoffice-impress",
+        "libreoffice-draw",
+        "libreoffice-l10n-pl"
+      ],
+      "flatpak": "org.libreoffice.LibreOffice",
+      "desktop": [
+        "libreoffice-writer.desktop",
+        "org.libreoffice.LibreOffice.writer.desktop"
+      ],
+      "mime_desktops": {
+        "libreoffice-writer.desktop": [
+          "application/vnd.oasis.opendocument.text",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/rtf"
+        ],
+        "libreoffice-calc.desktop": [
+          "application/vnd.oasis.opendocument.spreadsheet",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/csv"
+        ],
+        "libreoffice-impress.desktop": [
+          "application/vnd.oasis.opendocument.presentation",
+          "application/vnd.ms-powerpoint",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        ]
+      },
+      "mimes": [],
+      "install_all": true
+    },
+    {
+      "id": "archives",
+      "role": "Archiwa",
+      "name": "PeaZip",
+      "packages": [
+        "peazip"
+      ],
+      "flatpak": "io.github.peazip.PeaZip",
+      "desktop": [
+        "peazip.desktop",
+        "io.github.peazip.PeaZip.desktop"
+      ],
+      "mimes": [
+        "application/zip",
+        "application/x-7z-compressed",
+        "application/x-tar",
+        "application/gzip",
+        "application/x-bzip2",
+        "application/x-xz",
+        "application/zstd",
+        "application/vnd.rar",
+        "application/x-rar",
+        "application/x-compressed-tar",
+        "application/x-bzip-compressed-tar",
+        "application/x-xz-compressed-tar"
+      ]
+    }
+  ],
+  "lock_packages": [
+    "MozillaFirefox",
+    "MozillaFirefox-*"
   ]
 }
