@@ -32,11 +32,11 @@ images:
 slideshow:    "show.qml"
 slideshowAPI: 2
 
-# Paleta z logo: złoto (#D4A93A / #F2D675) na ciepłej czerni
+# Paleta z logo (pixel-art: księżyc nad górami): błękity (#74A4E3 / #BCD6F2) na granatowej czerni
 style:
-    SidebarBackground:        "#14100A"
-    SidebarText:              "#E8D9A8"
-    SidebarBackgroundCurrent: "#D4A93A"
-    SidebarTextCurrent:       "#1A1405"
-    SidebarTextSelect:        "#D4A93A"
-    SidebarTextHighlight:     "#F2D675"
+    SidebarBackground:        "#0B1326"
+    SidebarText:              "#C9D8EE"
+    SidebarBackgroundCurrent: "#74A4E3"
+    SidebarTextCurrent:       "#061024"
+    SidebarTextSelect:        "#74A4E3"
+    SidebarTextHighlight:     "#BCD6F2"
