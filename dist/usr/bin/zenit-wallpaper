@@ -1,0 +1,173 @@
+#!/bin/sh
+# Zenit Linux — ustawia domyślną tapetę w bieżącej sesji graficznej (jednorazowo na użytkownika i środowisko).
+#
+#   zenit-wallpaper [--wait] [--force] [PLIK]
+#
+#   --wait   poczekaj (do 90 s) aż sesja graficzna będzie gotowa (autostart/profile.d startują przed pulpitem)
+#   --force  ignoruj znacznik „już ustawiono” (ręczne przywrócenie domyślnej tapety)
+#
+# Wywoływany z: /etc/xdg/autostart/zenit-wallpaper.desktop, /etc/xprofile, /etc/profile.d/zenit-wallpaper.sh oraz startu
+# wybranych menedżerów okien. Każde wejście jest bezpieczne: skrypt jest idempotentny (znacznik w ~/.config/zenit/) i
+# pilnuje, by w jednej sesji pracowała tylko jedna jego kopia. Po pierwszym sukcesie nigdy więcej nie nadpisuje tapety
+# wybranej przez użytkownika.
+CONF="${ZENIT_WALLPAPER_CONF:-/etc/zenit/wallpaper.conf}"
+DEFAULT_WALLPAPER="/usr/share/wallpapers/Wallpaper6.png"
+[ -r "$CONF" ] && . "$CONF"
+
+WAIT=0; FORCE=0; WP=""
+for a in "$@"; do
+    case "$a" in
+        --wait) WAIT=1 ;;
+        --force) FORCE=1 ;;
+        -*) echo "zenit-wallpaper: nieznana opcja $a" >&2; exit 2 ;;
+        *) WP="$a" ;;
+    esac
+done
+[ -n "$WP" ] || WP="$DEFAULT_WALLPAPER"
+[ -f "$WP" ] || { [ -f "${WALLPAPER_ALIAS:-/nonexistent}" ] && WP="$WALLPAPER_ALIAS"; }
+[ -f "$WP" ] || exit 0                                   # brak pliku: nie ma czego ustawiać
+
+# nie w sesji instalatora (pełnoekranowy Openbox) ani na konsoli
+case "${DESKTOP_SESSION:-}${XDG_SESSION_DESKTOP:-}" in *zenit-installer*) exit 0 ;; esac
+[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ "$WAIT" = 1 ] || exit 0
+
+# nazwa środowiska: XDG_CURRENT_DESKTOP (np. "KDE", "X-Cinnamon", "Budgie:GNOME", "sway", "labwc:wlroots"), potem DESKTOP_SESSION
+de="$(printf '%s' "${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-${DESKTOP_SESSION:-}}}" | tr 'A-Z' 'a-z')"
+case "$de" in
+    *kde*|*plasma*) key=plasma ;;
+    *budgie*) key=budgie ;;
+    *gnome*|*unity*|*ubuntu*) key=gnome ;;
+    *cinnamon*) key=cinnamon ;;
+    *mate*) key=mate ;;
+    *xfce*) key=xfce ;;
+    *lxqt*) key=lxqt ;;
+    *lxde*) key=lxde ;;
+    *cosmic*) key=cosmic ;;
+    *sway*) key=sway ;;
+    *hypr*) key=hyprland ;;
+    *enlightenment*) key=enlightenment ;;
+    *) key="${de%%:*}"; [ -n "$key" ] || key=generic ;;
+esac
+
+STATE="${XDG_CONFIG_HOME:-$HOME/.config}/zenit"
+MARK="$STATE/wallpaper-applied-$key"
+[ "$FORCE" = 1 ] || [ ! -e "$MARK" ] || exit 0
+
+# jedna kopia na sesję (mkdir jest atomowe)
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/zenit-wallpaper-$(id -u).lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+    pid="$(cat "$LOCK/pid" 2>/dev/null)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then exit 0; fi
+    rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || exit 0
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT INT TERM
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+wait_display() {
+    n=0
+    while [ "$n" -lt 90 ]; do
+        if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+            sock="$WAYLAND_DISPLAY"; case "$sock" in /*) ;; *) sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$sock" ;; esac
+            [ -S "$sock" ] && return 0
+        elif [ -n "${DISPLAY:-}" ]; then
+            if have xset; then xset q >/dev/null 2>&1 && return 0; else return 0; fi
+        fi
+        sleep 1; n=$((n + 1))
+    done
+    return 1
+}
+[ "$WAIT" = 0 ] || wait_display || exit 0
+
+retry() { # retry LICZBA PRZERWA polecenie...
+    t="$1"; s="$2"; shift 2; i=0
+    while [ "$i" -lt "$t" ]; do "$@" && return 0; sleep "$s"; i=$((i + 1)); done
+    return 1
+}
+
+uri="file://$WP"
+
+set_plasma() {
+    if have plasma-apply-wallpaperimage; then retry 30 2 plasma-apply-wallpaperimage "$WP" >/dev/null 2>&1; return $?; fi
+    q=""; for c in qdbus6 qdbus-qt6 qdbus qdbus-qt5; do have "$c" && q="$c" && break; done
+    [ -n "$q" ] || return 1
+    js="var all=desktops();for(var i=0;i<all.length;i++){var d=all[i];d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=['Wallpaper','org.kde.image','General'];d.writeConfig('Image','$uri');}"
+    retry 30 2 "$q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$js" >/dev/null 2>&1
+}
+set_gsettings() { # schema klucz...
+    have gsettings || return 1
+    schema="$1"; shift
+    ok=1
+    for kv in "$@"; do
+        k="${kv%%=*}"; v="${kv#*=}"
+        gsettings set "$schema" "$k" "$v" >/dev/null 2>&1 && ok=0
+    done
+    return $ok
+}
+set_xfce() {
+    have xfconf-query || return 1
+    ok=1
+    props="$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep '/last-image$')"
+    if [ -z "$props" ]; then                              # xfdesktop jeszcze nie zapisał monitorów — utwórz właściwości
+        mons="$(have xrandr && xrandr --query 2>/dev/null | awk '/ connected/{print $1}')"
+        [ -n "$mons" ] || mons="0"
+        props=""
+        for m in $mons; do props="$props
+/backdrop/screen0/monitor$m/workspace0/last-image"; done
+    fi
+    for p in $props; do
+        base="${p%/last-image}"
+        xfconf-query -c xfce4-desktop -p "$p" -n -t string -s "$WP" >/dev/null 2>&1 || xfconf-query -c xfce4-desktop -p "$p" -s "$WP" >/dev/null 2>&1 && ok=0
+        xfconf-query -c xfce4-desktop -p "$base/image-style" -n -t int -s 5 >/dev/null 2>&1 || xfconf-query -c xfce4-desktop -p "$base/image-style" -s 5 >/dev/null 2>&1   # 5 = powiększony (zoom)
+    done
+    have xfdesktop && xfdesktop --reload >/dev/null 2>&1
+    return $ok
+}
+set_swaybg() { # kompozytory wlroots bez własnej tapety: swaybg jako warstwa tła
+    have swaybg || return 1
+    pkill -u "$(id -u)" -x swaybg 2>/dev/null
+    setsid swaybg -i "$WP" -m fill >/dev/null 2>&1 &
+    sleep 1; kill -0 $! 2>/dev/null
+}
+set_x11_root() {
+    if have feh; then feh --no-fehbg --bg-fill "$WP" >/dev/null 2>&1; return $?; fi
+    if have hsetroot; then hsetroot -cover "$WP" >/dev/null 2>&1; return $?; fi
+    if have xwallpaper; then xwallpaper --zoom "$WP" >/dev/null 2>&1; return $?; fi
+    if have nitrogen; then nitrogen --set-zoom-fill --save "$WP" >/dev/null 2>&1; return $?; fi
+    return 1
+}
+set_cosmic() { # cosmic-bg: konfiguracja RON użytkownika (format cosmic-config v1)
+    d="${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/com.system76.CosmicBackground/v1"
+    mkdir -p "$d" || return 1
+    printf '%s' 'true' > "$d/same-on-all"
+    printf '(output: "all", source: Path("%s"), filter_by_theme: true, rotation_frequency: 600, filter_method: Lanczos, scaling_mode: Zoom, sampling_method: Alphanumeric)' "$WP" > "$d/all"
+    return 0
+}
+
+rc=1
+case "$key" in
+    plasma) set_plasma; rc=$? ;;
+    gnome|budgie)
+        set_gsettings org.gnome.desktop.background "picture-uri=$uri" "picture-uri-dark=$uri" "picture-options=zoom"; rc=$? ;;
+    cinnamon)
+        set_gsettings org.cinnamon.desktop.background "picture-uri=$uri" "picture-options=zoom"; rc=$? ;;
+    mate)
+        set_gsettings org.mate.background "picture-filename=$WP" "picture-options=zoom"; rc=$? ;;
+    xfce) set_xfce; rc=$? ;;
+    lxqt) have pcmanfm-qt && { pcmanfm-qt --set-wallpaper="$WP" --wallpaper-mode=zoom >/dev/null 2>&1; rc=$?; } ;;
+    lxde) have pcmanfm && { pcmanfm --set-wallpaper="$WP" --wallpaper-mode=crop >/dev/null 2>&1; rc=$?; } ;;
+    cosmic) set_cosmic; rc=$? ;;
+    sway) have swaymsg && { swaymsg output '*' bg "$WP" fill >/dev/null 2>&1; rc=$?; } ;;
+    enlightenment)
+        if have enlightenment_remote; then enlightenment_remote -desktop-bg-add 0 0 -1 -1 "$WP" >/dev/null 2>&1; rc=$?; fi
+        [ "$rc" = 0 ] || { set_x11_root; rc=$?; } ;;
+    *)
+        if [ -n "${WAYLAND_DISPLAY:-}" ]; then set_swaybg; rc=$?; [ "$rc" = 0 ] || { have swaymsg && swaymsg output '*' bg "$WP" fill >/dev/null 2>&1; rc=$?; }
+        else set_x11_root; rc=$?; fi ;;
+esac
+
+if [ "$rc" = 0 ]; then
+    mkdir -p "$STATE" 2>/dev/null && : > "$MARK"
+fi
+exit 0
