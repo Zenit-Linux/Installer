@@ -1,0 +1,8 @@
+---
+# Moduł typu "job" w Pythonie: wykrywa karty NVIDIA (PCI, producent 10de) i doinstalowuje do systemu docelowego dopasowany
+# sterownik z oficjalnego repozytorium NVIDIA dla openSUSE (download.nvidia.com/opensuse).
+type:      "job"
+name:      "zenitnvidia"
+interface: "python"
+script:    "main.py"
+noconfig:  true
