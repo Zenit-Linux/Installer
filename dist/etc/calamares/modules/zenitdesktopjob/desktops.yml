@@ -1,6 +1,7 @@
 desktops:
 - id: plasma
   name: KDE Plasma
+  session: plasma.desktop
   type: X11 + Wayland
   dm: sddm
   recommends: true
@@ -13,10 +14,9 @@ desktops:
     wall:
     - '#1B2A49'
     - '#6A3C8F'
-  unavailable: false
-  session: plasma.desktop
 - id: gnome
   name: GNOME
+  session: gnome.desktop
   type: Wayland + X11
   dm: gdm
   recommends: true
@@ -29,10 +29,9 @@ desktops:
     wall:
     - '#2B3A67'
     - '#C06C84'
-  unavailable: false
-  session: gnome.desktop
 - id: xfce
   name: Xfce
+  session: xfce.desktop
   type: X11
   dm: sddm
   desc: Lekki, stabilny i szybki pulpit w klasycznym układzie.
@@ -44,10 +43,9 @@ desktops:
     wall:
     - '#16324F'
     - '#2A7F8E'
-  unavailable: false
-  session: xfce.desktop
 - id: wayfire
   name: Wayfire
+  session: wayfire.desktop
   type: Wayland
   dm: sddm
   desc: 'Kompozytor Wayland w stylu Compiza: efekty, animacje, wtyczki.'
@@ -57,6 +55,7 @@ desktops:
   - wf-shell
   - foot
   - wofi
+  - swaybg
   bases:
   - tumbleweed
   - slowroll
@@ -66,10 +65,9 @@ desktops:
     wall:
     - '#10243F'
     - '#7B2D6B'
-  unavailable: false
-  session: wayfire.desktop
 - id: cosmic
   name: COSMIC
+  session: cosmic.desktop
   type: Wayland
   dm: sddm
   desc: Nowe środowisko System76 napisane w Rust. Kafelkowanie i klasyczny pulpit.
@@ -89,10 +87,9 @@ desktops:
     wall:
     - '#101820'
     - '#3B2A5A'
-  unavailable: false
-  session: cosmic.desktop
 - id: lxde
   name: LXDE
+  session: LXDE.desktop
   type: X11
   dm: sddm
   desc: Ultralekki pulpit dla starszych komputerów.
@@ -104,10 +101,9 @@ desktops:
     wall:
     - '#2C3E50'
     - '#4CA1AF'
-  unavailable: false
-  session: LXDE.desktop
 - id: lxqt
   name: LXQt
+  session: lxqt.desktop
   type: X11 + Wayland
   dm: sddm
   desc: Lekkie środowisko oparte na Qt – szybkie i oszczędne.
@@ -119,25 +115,56 @@ desktops:
     wall:
     - '#232F3E'
     - '#5B86E5'
-  unavailable: false
-  session: lxqt.desktop
 - id: blue
   name: Blue Environment
-  type: Wkrótce
+  session: blue-environment.desktop
+  type: Wayland
   dm: sddm
-  placeholder: true
-  desc: Własne środowisko Zenit Linux – w przygotowaniu. Placeholder.
-  packages: []
+  bases:
+  - tumbleweed
+  - slowroll
+  desc: 'Własne środowisko Zenit Linux: powłoka Blue Environment na kompozytorze labwc.
+    Najnowsza wersja pobierana z GitHuba podczas instalacji.'
+  packages:
+  - labwc
+  - wlr-randr
+  - wl-clipboard
+  - grim
+  - slurp
+  - foot
+  - seatd
+  - curl
+  - lua54
+  - xdg-desktop-portal-wlr
+  - libwebkit2gtk-4_1-0
+  - libgtk-3-0
+  - libsoup-3_0-0
+  - libjavascriptcoregtk-4_1-0
+  postinstall: zenitblue
   preview:
     layout: top-dock
     accent: '#2F6BFF'
     wall:
     - '#0A1B4D'
     - '#2F6BFF'
-  unavailable: false
-  session: ''
+- id: zenit-plasma
+  name: Zenit Plasma (nazwa robocza)
+  session: plasma.desktop
+  type: X11 + Wayland
+  dm: sddm
+  placeholder: true
+  desc: KDE Plasma ze specjalną konfiguracją Zenit Linux (upiększony i dopracowany
+    wygląd) – w przygotowaniu. Placeholder.
+  packages: []
+  preview:
+    layout: panel-bottom
+    accent: '#74A4E3'
+    wall:
+    - '#0A0F1C'
+    - '#153E7F'
 - id: mate
   name: MATE
+  session: mate.desktop
   type: X11
   dm: sddm
   desc: Klasyczny pulpit w tradycji GNOME 2.
@@ -149,10 +176,9 @@ desktops:
     wall:
     - '#2D4A3E'
     - '#7A9E7E'
-  unavailable: false
-  session: mate.desktop
 - id: cinnamon
   name: Cinnamon
+  session: cinnamon.desktop
   type: X11
   dm: sddm
   desc: Elegancki, tradycyjny pulpit znany z Linux Mint.
@@ -168,10 +194,9 @@ desktops:
     wall:
     - '#273B2E'
     - '#5E8F6D'
-  unavailable: false
-  session: cinnamon.desktop
 - id: budgie
   name: Budgie
+  session: budgie-desktop.desktop
   type: X11 + Wayland
   dm: sddm
   desc: Prosty i elegancki pulpit z panelem i widokiem Raven.
@@ -188,25 +213,24 @@ desktops:
     wall:
     - '#1F2B47'
     - '#4E6FAE'
-  unavailable: false
-  session: budgie-desktop.desktop
 - id: enlightenment
   name: Enlightenment
+  session: enlightenment.desktop
   type: X11 + Wayland
   dm: sddm
   desc: Efektowny i bardzo oszczędny menedżer okien z półką (Shelf).
   packages:
   - pattern:enlightenment
+  - feh
   preview:
     layout: minimal
     accent: '#4CC9F0'
     wall:
     - '#0B132B'
     - '#3A506B'
-  unavailable: false
-  session: enlightenment.desktop
 - id: sway
   name: Sway
+  session: sway.desktop
   type: Wayland
   dm: sddm
   desc: Kafelkowy kompozytor Wayland zgodny z i3.
@@ -228,10 +252,9 @@ desktops:
     wall:
     - '#101418'
     - '#26333F'
-  unavailable: false
-  session: sway.desktop
 - id: hyprland
   name: Hyprland
+  session: hyprland.desktop
   type: Wayland
   dm: sddm
   desc: Kafelkowy kompozytor Wayland z płynnymi animacjami.
@@ -242,6 +265,7 @@ desktops:
   - wofi
   - hyprpaper
   - xdg-desktop-portal-hyprland
+  - swaybg
   bases:
   - tumbleweed
   - slowroll
@@ -252,10 +276,9 @@ desktops:
     wall:
     - '#1A1033'
     - '#6D2E6E'
-  unavailable: false
-  session: hyprland.desktop
 - id: i3
   name: i3
+  session: i3.desktop
   type: X11
   dm: sddm
   desc: Klasyczny kafelkowy menedżer okien sterowany z klawiatury.
@@ -275,10 +298,9 @@ desktops:
     wall:
     - '#111111'
     - '#2B2B2B'
-  unavailable: false
-  session: i3.desktop
 - id: openbox
   name: Openbox
+  session: openbox.desktop
   type: X11
   dm: sddm
   desc: Minimalistyczny menedżer okien z menu pod prawym przyciskiem.
@@ -295,10 +317,9 @@ desktops:
     wall:
     - '#1C1C28'
     - '#34345A'
-  unavailable: false
-  session: openbox.desktop
 - id: fluxbox
   name: Fluxbox
+  session: fluxbox.desktop
   type: X11
   dm: sddm
   desc: Szybki menedżer okien z kartami i prostą konfiguracją.
@@ -312,26 +333,25 @@ desktops:
     wall:
     - '#102A43'
     - '#486581'
-  unavailable: false
-  session: fluxbox.desktop
 - id: icewm
   name: IceWM
+  session: icewm-session.desktop
   type: X11
   dm: sddm
   desc: Lekki menedżer okien w stylu klasycznych pulpitów.
   packages:
   - icewm
   - pcmanfm
+  - feh
   preview:
     layout: panel-bottom
     accent: '#7AA2C9'
     wall:
     - '#2F3E52'
     - '#5D7B99'
-  unavailable: false
-  session: icewm-session.desktop
 - id: jwm
   name: JWM
+  session: jwm.desktop
   type: X11
   dm: sddm
   desc: Joe's Window Manager – bardzo mały i szybki.
@@ -345,10 +365,9 @@ desktops:
     wall:
     - '#2B2118'
     - '#59432C'
-  unavailable: false
-  session: jwm.desktop
 - id: awesome
   name: Awesome
+  session: awesome.desktop
   type: X11
   dm: sddm
   desc: Kafelkowy menedżer okien konfigurowany w Lua.
@@ -365,10 +384,9 @@ desktops:
     wall:
     - '#0D1B2A'
     - '#1B3A57'
-  unavailable: false
-  session: awesome.desktop
 - id: bspwm
   name: bspwm
+  session: bspwm.desktop
   type: X11
   dm: sddm
   desc: Kafelkowy menedżer okien oparty na drzewie binarnym.
@@ -387,10 +405,9 @@ desktops:
     wall:
     - '#161320'
     - '#3A2E4F'
-  unavailable: false
-  session: bspwm.desktop
 - id: qtile
   name: Qtile
+  session: qtile.desktop
   type: X11 + Wayland
   dm: sddm
   desc: Kafelkowy menedżer okien w całości napisany i konfigurowany w Pythonie.
@@ -399,6 +416,7 @@ desktops:
   - rofi
   - feh
   - alacritty
+  - swaybg
   bases:
   - tumbleweed
   - slowroll
@@ -409,10 +427,9 @@ desktops:
     wall:
     - '#0F2027'
     - '#2C5364'
-  unavailable: false
-  session: qtile.desktop
 - id: labwc
   name: Labwc
+  session: labwc.desktop
   type: Wayland
   dm: sddm
   desc: Stosowy kompozytor Wayland inspirowany Openboxem.
@@ -431,8 +448,6 @@ desktops:
     wall:
     - '#1B2430'
     - '#3D5A80'
-  unavailable: false
-  session: labwc.desktop
 common:
   x11:
   - xorg-x11-server
@@ -441,6 +456,20 @@ common:
   - xsetroot
   wayland:
   - xorg-x11-server-Xwayland
+base_packages:
+- NetworkManager
+- NetworkManager-applet
+- bluez
+- pipewire
+- pipewire-pulseaudio
+- wireplumber
+- xdg-user-dirs
+- xdg-desktop-portal
+- flatpak
+- plymouth
+- firewalld
+- fish
+- fastfetch
 dm_packages:
   sddm:
   - sddm
@@ -450,3 +479,228 @@ dm_packages:
   lightdm:
   - lightdm
   - lightdm-gtk-greeter
+lock_packages:
+- MozillaFirefox
+- MozillaFirefox-*
+apps:
+- id: browser
+  role: Przeglądarka
+  name: Midori Browser
+  packages:
+  - midori-browser
+  flatpak: org.midori_browser.Midori
+  desktop:
+  - midori-browser.desktop
+  - org.midori_browser.Midori.desktop
+  - midori.desktop
+  - io.astian.midori.desktop
+  mimes:
+  - x-scheme-handler/http
+  - x-scheme-handler/https
+  - x-scheme-handler/about
+  - x-scheme-handler/unknown
+  - text/html
+  - application/xhtml+xml
+- id: terminal
+  role: Terminal
+  name: kitty
+  packages:
+  - kitty
+  flatpak: ''
+  desktop:
+  - kitty.desktop
+  mimes:
+  - x-scheme-handler/terminal
+- id: editor
+  role: Edytor tekstu
+  name: CudaText
+  packages:
+  - cudatext
+  - cudatext-qt5
+  - cudatext-gtk2
+  flatpak: io.github.cudatext.CudaText-Qt
+  desktop:
+  - cudatext.desktop
+  - io.github.cudatext.CudaText-Qt.desktop
+  - cudatext-qt5.desktop
+  mimes:
+  - text/plain
+  - text/markdown
+  - text/x-log
+  - text/x-csrc
+  - text/x-chdr
+  - text/x-python
+  - text/x-shellscript
+  - text/css
+  - application/json
+  - application/xml
+  - application/x-shellscript
+- id: monitor
+  role: Monitorowanie
+  name: Monitorix
+  packages:
+  - monitorix
+  flatpak: ''
+  tarball:
+    page: https://www.monitorix.org/downloads.html
+    fallback_version: 3.16.0
+    url: https://www.monitorix.org/monitorix-{version}.tar.gz
+    requires:
+    - perl
+    - perl-Config-General
+    - perl-DBI
+    - perl-HTTP-Server-Simple
+    - perl-IO-Socket-SSL
+    - perl-MailTools
+    - perl-MIME-Lite
+    - perl-XML-Simple
+    - perl-libwww-perl
+    - rrdtool
+    - gcc
+    - make
+  service: monitorix
+  desktop: []
+  mimes: []
+- id: images
+  role: Zdjęcia
+  name: nomacs
+  packages:
+  - nomacs
+  flatpak: org.nomacs.ImageLounge
+  desktop:
+  - org.nomacs.ImageLounge.desktop
+  - nomacs.desktop
+  mimes:
+  - image/png
+  - image/jpeg
+  - image/gif
+  - image/bmp
+  - image/webp
+  - image/tiff
+  - image/svg+xml
+  - image/x-icon
+  - image/avif
+  - image/heif
+- id: video
+  role: Filmy
+  name: mpv
+  packages:
+  - mpv
+  flatpak: io.mpv.Mpv
+  desktop:
+  - mpv.desktop
+  - io.mpv.Mpv.desktop
+  mimes:
+  - video/mp4
+  - video/x-matroska
+  - video/webm
+  - video/mpeg
+  - video/x-msvideo
+  - video/quicktime
+  - video/ogg
+  - video/x-flv
+  - video/3gpp
+- id: music
+  role: Muzyka
+  name: DeaDBeeF
+  packages:
+  - deadbeef
+  flatpak: music.deadbeef.DeaDBeeF
+  desktop:
+  - deadbeef.desktop
+  - music.deadbeef.DeaDBeeF.desktop
+  mimes:
+  - audio/mpeg
+  - audio/flac
+  - audio/ogg
+  - audio/x-wav
+  - audio/x-vorbis+ogg
+  - audio/mp4
+  - audio/x-opus+ogg
+  - audio/aac
+  - audio/x-ms-wma
+  - audio/x-mpegurl
+- id: files
+  role: Pliki
+  name: PCManFM
+  packages:
+  - pcmanfm
+  flatpak: ''
+  desktop:
+  - pcmanfm.desktop
+  mimes:
+  - inode/directory
+- id: office
+  role: Dokumenty
+  name: LibreOffice
+  packages:
+  - libreoffice
+  - libreoffice-writer
+  - libreoffice-calc
+  - libreoffice-impress
+  - libreoffice-draw
+  - libreoffice-l10n-pl
+  flatpak: org.libreoffice.LibreOffice
+  desktop:
+  - libreoffice-writer.desktop
+  - org.libreoffice.LibreOffice.writer.desktop
+  mime_desktops:
+    libreoffice-writer.desktop:
+    - application/vnd.oasis.opendocument.text
+    - application/msword
+    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+    - application/rtf
+    libreoffice-calc.desktop:
+    - application/vnd.oasis.opendocument.spreadsheet
+    - application/vnd.ms-excel
+    - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+    - text/csv
+    libreoffice-impress.desktop:
+    - application/vnd.oasis.opendocument.presentation
+    - application/vnd.ms-powerpoint
+    - application/vnd.openxmlformats-officedocument.presentationml.presentation
+  mimes: []
+  install_all: true
+- id: archives
+  role: Archiwa
+  name: PeaZip
+  packages:
+  - peazip
+  flatpak: io.github.peazip.PeaZip
+  desktop:
+  - peazip.desktop
+  - io.github.peazip.PeaZip.desktop
+  mimes:
+  - application/zip
+  - application/x-7z-compressed
+  - application/x-tar
+  - application/gzip
+  - application/x-bzip2
+  - application/x-xz
+  - application/zstd
+  - application/vnd.rar
+  - application/x-rar
+  - application/x-compressed-tar
+  - application/x-bzip-compressed-tar
+  - application/x-xz-compressed-tar
+- id: store
+  role: Sklep z oprogramowaniem
+  name: Plasma Discover
+  packages:
+  - discover6
+  - discover6-backend-flatpak
+  - discover6-backend-packagekit
+  - discover6-notifier
+  - discover
+  - discover-backend-flatpak
+  - discover-backend-packagekit
+  - discover-notifier
+  flatpak: ''
+  desktop:
+  - org.kde.discover.desktop
+  mimes:
+  - x-scheme-handler/appstream
+  - application/vnd.flatpak.ref
+  - application/vnd.flatpak.repo
+  - application/vnd.flatpak
+  install_all: true
