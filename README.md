@@ -18,7 +18,7 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Aplikacje domyślne, usunięcie Firefoksa, usługi bazowe | `modules/zenitapps/`, `modules/zenitdesktopjob/` |
 | Domyślna tapeta (Wallpaper6.png) we wszystkich środowiskach | `dist/usr/lib/zenit/wallpaper-setup`, `dist/usr/bin/zenit-wallpaper`, `modules/zenitwallpaper/` |
 | Blue Environment (labwc + powłoka z GitHuba, aktualizacje) | `modules/zenitblue/`, `dist/usr/bin/zenit-blue-update`, `dist/usr/share/zenit/blue/` |
-| Flatpak + Snap, fish + fastfetch (+ konfiguracja z shell-config), próba usunięcia basha, ekran „Logowanie” | `modules/zenitapps/`, `modules/zenitshell/`, `modules/zenitshellconfig/`, `modules/zenitnobash/`, `modules/packagechooser_zenitlogin.conf` |
+| Flatpak + Snap, fish + fastfetch (+ konfiguracja z shell-config), próba usunięcia basha | `modules/zenitapps/`, `modules/zenitshell/`, `modules/zenitshellconfig/`, `modules/zenitnobash/` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
 ## Szybki start
@@ -174,10 +174,9 @@ dodatkowo wyłącza `wicked`) i loguje ostrzeżenie dla każdej, której nie uda
 
 ## Użytkownik, autologin i system plików
 
-* **Autologin:** wybór jest przy tworzeniu użytkownika w **dwóch** miejscach (wystarczy jedno): pole „Zaloguj automatycznie bez pytania o hasło” na ekranie
-  użytkownika (w motywie Zenit bywało niewidoczne — styl `QCheckBox#checkBoxDoAutoLogin` w `stylesheet.qss` wymusza teraz kolor) oraz osobny, czytelny ekran
-  **„Logowanie”** zaraz po nim (`packagechooser@zenitlogin`, `modules/packagechooser_zenitlogin.conf`: „Pytaj o hasło” / „Zaloguj automatycznie”; domyślnie hasło).
-  Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`; `choose_user()` łączy oba źródła): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
+* **Autologin:** na ekranie tworzenia użytkownika jest pole „Zaloguj automatycznie bez pytania o hasło” (domyślnie odznaczone; `users.conf` → `doAutologin: true` zaznacza je domyślnie;
+  kolor napisu wymusza `QCheckBox#checkBoxDoAutoLogin` w `stylesheet.qss`).
+  Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
   sesja = pierwsze wybrane środowisko, konto dostaje grupy `autologin`/`nopasswdlogin`.
 * **Powłoka:** domyślną powłoką jest **fish** (`users.conf` → `userShell: /usr/bin/fish`; moduł `zenitshell` upewnia się, że fish i fastfetch są w systemie, wpisuje fisha do
   `/etc/shells` i ustawia go roota i nowemu kontu — gdy fisha nie ma, konto wraca do `/bin/bash`, żeby dało się zalogować). fish nie czyta `/etc/profile.d/*.sh`,
