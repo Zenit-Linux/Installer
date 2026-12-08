@@ -1,0 +1,7 @@
+---
+# Moduł typu job w Pythonie: fish jako powłoka, fastfetch.
+type:      "job"
+name:      "zenitshell"
+interface: "python"
+script:    "main.py"
+noconfig:  true
