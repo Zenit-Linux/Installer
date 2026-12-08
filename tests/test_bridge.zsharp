@@ -742,27 +742,11 @@ exit ${FAKE_RC:-0}
         self.assertRegex(users, r"(?m)^userShell:\s+/usr/bin/fish")
 
     # ── logowanie ──
-    def test_login_chooser_after_users_and_default_is_password(self):
+    def test_no_extra_login_page_and_checkbox_is_styled(self):
         cal = os.path.join(ROOT, "dist/etc/calamares")
-        text = open(os.path.join(cal, "modules/packagechooser_zenitlogin.conf"), encoding="utf-8").read()
-        conf = json.loads(text[text.index("{"):])
-        self.assertEqual(conf["mode"], "required"); self.assertEqual(conf["default"], "password")
-        self.assertEqual([i["id"] for i in conf["items"]], ["password", "autologin"])
-        settings = open(os.path.join(cal, "settings.conf"), encoding="utf-8").read()
-        self.assertIn("config:   packagechooser_zenitlogin.conf", settings)
-        show = settings[settings.index("sequence:"):settings.index("- exec:")]
-        self.assertLess(show.index("- users"), show.index("packagechooser@zenitlogin"))
-        self.assertLess(show.index("packagechooser@zenitlogin"), show.index("packagechooser@zenitdesktop"))
-        css = open(os.path.join(cal, "branding/zenit/stylesheet.qss"), encoding="utf-8").read()
-        self.assertIn("checkBoxDoAutoLogin", css)
-
-    def test_choose_user_merges_checkbox_and_chooser(self):
-        al = load_module("zenitautologin")
-        self.assertEqual(al.choose_user("", "password", "ala"), "")
-        self.assertEqual(al.choose_user("", "", "ala"), "")
-        self.assertEqual(al.choose_user("", "autologin", "ala"), "ala")           # tylko ekran „Logowanie”
-        self.assertEqual(al.choose_user("ala", "password", "ala"), "ala")         # tylko pole na ekranie użytkownika
-        self.assertEqual(al.choose_user("", "autologin", ""), "")
+        self.assertFalse(os.path.exists(os.path.join(cal, "modules/packagechooser_zenitlogin.conf")))
+        self.assertNotIn("zenitlogin", open(os.path.join(cal, "settings.conf"), encoding="utf-8").read())
+        self.assertIn("checkBoxDoAutoLogin", open(os.path.join(cal, "branding/zenit/stylesheet.qss"), encoding="utf-8").read())
 
     # ── Flatpak i Snap ──
     def test_flatpak_and_snap_installed_when_missing(self):
