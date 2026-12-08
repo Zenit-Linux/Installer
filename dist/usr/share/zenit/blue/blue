@@ -1,0 +1,367 @@
+#!/usr/bin/env lua
+
+-- Konfiguracja stałych
+local BLUE_DIR = "/usr/share/Blue-Environment"
+local BLUE_BIN = "/usr/share/Blue-Environment/blue-environment"
+local VERSION_FILE = "/usr/share/Blue-Environment/.version"
+-- Wzorzec dla pkill -f: tylko procesy, których CAŁA linia poleceń zaczyna się
+-- od ścieżki binarki (sama powłoka Blue). Goły "blue-environment" pasowałby
+-- też do kompozytora (labwc -s '/usr/share/.../blue-environment --labwc-child'),
+-- więc "blue refresh" ubijał całą sesję graficzną.
+-- Obejmuje też binarkę ze staged/ (aktualizacje powłoki w tle).
+local SHELL_PATTERN = "^(/usr/share/Blue-Environment/blue-environment|[^ ]*/Blue-Environment/staged/[^ ]*)( |$)"
+local REMOTE_VERSION_URL = "https://raw.githubusercontent.com/HackerOS-Linux-System/Blue-Environment/main/config/version.hacker"
+local RELEASE_BASE = "https://github.com/HackerOS-Linux-System/Blue-Environment/releases/download"
+
+-- Kolory ANSI
+local COLORS = {
+    reset   = "\27[0m",
+    red     = "\27[31m",
+    green   = "\27[32m",
+    yellow  = "\27[33m",
+    cyan    = "\27[36m"
+}
+
+local function print_color(color, text)
+    print((COLORS[color] or "") .. text .. COLORS.reset)
+end
+
+local function file_exists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+local function trim(s)
+    return (s:gsub("^%s*(.-)%s*$", "%1"))
+end
+
+-- Cytowanie argumentu dla powłoki ('...' z ucieczką apostrofów).
+local function shell_quote(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+-- Czy os.execute zakończyło się sukcesem - działa tak samo w Lua 5.1
+-- (zwraca liczbę) i 5.2+ (zwraca true/nil, "exit"/"signal", kod).
+-- Zwraca: ok (bool), kod wyjścia (liczba).
+local function exec_status(a, b, c)
+    if type(a) == "number" then
+        return a == 0, a
+    end
+    if a == true then
+        return true, 0
+    end
+    local code = tonumber(c) or 1
+    if b == "signal" then
+        return false, 128 + code
+    end
+    -- Niektóre kompilacje Lua oddają surowy status wait() (kod << 8).
+    if code > 255 then
+        code = code // 256
+    end
+    return false, code
+end
+
+-- Czy proces działa już WEWNĄTRZ sesji graficznej (jest WAYLAND_DISPLAY lub
+-- DISPLAY) - np. "blue start" wpisane w terminalu na działającym pulpicie.
+-- Gdy ich nie ma (menedżer logowania SDDM/GDM/HDM albo konsola TTY),
+-- "blue start" jest poleceniem SAMEJ sesji.
+local function in_graphical_session()
+    local function set(name)
+        local v = os.getenv(name)
+        return v ~= nil and v ~= ""
+    end
+    return set("WAYLAND_DISPLAY") or set("DISPLAY")
+end
+
+-- ============================================================
+--  FUNKCJE
+-- ============================================================
+
+local function help()
+    print_color("cyan", "blue — narzędzie Blue Environment")
+    print("")
+    print("  Użycie:")
+    print("    blue start                 Uruchamia Blue Environment (w sesji z menedżera")
+    print("                               logowania - na pierwszym planie, na pulpicie - w tle)")
+    print("      --foreground, -f         wymusza pierwszy plan")
+    print("      --background, -b         wymusza tło")
+    print("    blue update                Sprawdza i aktualizuje Blue Environment")
+    print("    blue refresh               Odświeża / restartuje środowisko")
+    print("    blue kill                  Zatrzymuje Blue Environment (placeholder)")
+    print("")
+    print("    blue plugins install       Instaluje plugin (placeholder)")
+    print("    blue plugins remove        Usuwa plugin (placeholder)")
+    print("    blue plugins update        Aktualizuje pluginy (placeholder)")
+    print("")
+    print("    blue themes install        Instaluje motyw (placeholder)")
+    print("    blue themes remove         Usuwa motyw (placeholder)")
+    print("    blue themes update         Aktualizuje motywy (placeholder)")
+    print("")
+    print("    blue help                  Pokazuje tę pomoc")
+end
+
+local function get_local_version()
+    if file_exists(VERSION_FILE) then
+        local f = io.open(VERSION_FILE, "r")
+        if f then
+            local content = f:read("*a")
+            f:close()
+            return trim(content)
+        end
+    end
+    return "0.0"
+end
+
+
+-- Porównanie wersji "x.y[.z]" (brakujące segmenty = 0). Zwraca -1, 0 albo 1.
+local function version_cmp(a, b)
+    local function parts(v)
+        local t = {}
+        for n in tostring(v):gsub("^v", ""):gmatch("%d+") do t[#t + 1] = tonumber(n) end
+        return t
+    end
+    local pa, pb = parts(a), parts(b)
+    for i = 1, math.max(#pa, #pb) do
+        local x, y = pa[i] or 0, pb[i] or 0
+        if x ~= y then return x < y and -1 or 1 end
+    end
+    return 0
+end
+
+-- Binarka do uruchomienia: jeśli powłoka pobrała w tle nowszą wersję
+-- (~/.local/share/Blue-Environment/staged/current — symlink podmieniany
+-- atomowo), startujemy nią; inaczej binarka systemowa z /usr/share.
+local function resolve_bin()
+    local home = os.getenv("HOME")
+    local data = os.getenv("XDG_DATA_HOME")
+    if not data or data == "" then data = home and (home .. "/.local/share") or nil end
+    if data then
+        local dir = data .. "/Blue-Environment/staged"
+        local link = dir .. "/current"
+        local vf = io.open(dir .. "/current.version", "r")
+        if vf then
+            local staged_ver = trim(vf:read("*a") or "")
+            vf:close()
+            if file_exists(link) and os.execute("test -x " .. shell_quote(link)) == true
+                and version_cmp(staged_ver, get_local_version()) > 0 then
+                return link
+            end
+        end
+    end
+    return BLUE_BIN
+end
+
+local function get_remote_version()
+    print("Pobieram informacje o najnowszej wersji...")
+    
+    local handle = io.popen("curl -fsSL " .. REMOTE_VERSION_URL)
+    if not handle then
+        print_color("red", "Błąd: nie udało się uruchomić curl")
+        return ""
+    end
+
+    local raw = handle:read("*a")
+    local success = handle:close()
+
+    if not success or not raw or raw == "" then
+        print_color("red", "Błąd: nie udało się pobrać version.hacker")
+        return ""
+    end
+
+    -- Wyciąganie wersji x.y lub x.y.z regexem w Lua
+    local remote_ver = raw:match("(%d+%.%d+%.?%d*)")
+    return remote_ver and trim(remote_ver) or ""
+end
+
+local function do_update()
+    local local_ver = get_local_version()
+    local remote_ver = get_remote_version()
+
+    if remote_ver == "" then
+        print_color("red", "Anulowano aktualizację (brak wersji zdalnej).")
+        return
+    end
+
+    print("Lokalna wersja:  " .. local_ver)
+    print("Zdalna wersja:   " .. remote_ver)
+
+    if local_ver == remote_ver then
+        print_color("green", "Blue Environment jest już w najnowszej wersji (" .. local_ver .. ").")
+        return
+    end
+
+    print_color("yellow", "Znaleziono nową wersję: " .. remote_ver)
+    print("Rozpoczynam aktualizację...")
+
+    local download_url = RELEASE_BASE .. "/v" .. remote_ver .. "/blue-environment"
+    local tmp_bin = "/tmp/blue-environment-" .. remote_ver
+
+    print("Pobieram binarkę: " .. download_url)
+    local dl_ok = exec_status(os.execute("curl -fL --progress-bar -o " ..
+        shell_quote(tmp_bin) .. " " .. shell_quote(download_url)))
+
+    if not dl_ok then
+        os.execute("rm -f " .. shell_quote(tmp_bin))
+        print_color("red", "Błąd pobierania binarki.")
+        return
+    end
+
+    if not file_exists(tmp_bin) then
+        print_color("red", "Pobrany plik nie istnieje.")
+        return
+    end
+
+    print("Zatrzymuję starą binarkę (jeśli działa)...")
+    os.execute("pkill -f " .. shell_quote(SHELL_PATTERN) .. " || true")
+
+    print("Usuwam starą binarkę...")
+    os.execute("rm -f " .. BLUE_BIN)
+
+    print("Instaluję nową binarkę...")
+    os.execute("mv " .. tmp_bin .. " " .. BLUE_BIN)
+    os.execute("chmod +x " .. BLUE_BIN)
+
+    print("Aktualizuję plik .version...")
+    os.execute("mkdir -p " .. BLUE_DIR)
+    
+    local f = io.open(VERSION_FILE, "w")
+    if f then
+        f:write(remote_ver .. "\n")
+        f:close()
+    end
+
+    print_color("green", "✓ Blue Environment zaktualizowany do wersji " .. remote_ver)
+end
+
+-- Uruchamia powłokę w tle, odłączoną od terminala (setsid + nohup), żeby
+-- przeżyła zamknięcie okna terminala. Zwraca true, gdy udało się wystartować.
+local function spawn_detached(args)
+    local cmd = "setsid -f nohup " .. shell_quote(resolve_bin()) .. (args ~= "" and (" " .. args) or "") ..
+        " >/dev/null 2>&1 </dev/null"
+    local ok = exec_status(os.execute(cmd))
+    return ok
+end
+
+-- "blue start" jest też poleceniem SESJI menedżera logowania
+-- (Exec=blue start w pliku .desktop). Menedżer (SDDM/GDM/...) uznaje sesję
+-- za zakończoną w chwili, gdy to polecenie wyjdzie, i zabija wszystko, co
+-- uruchomiła - dlatego odpalenie binarki w tle (" &") i natychmiastowe
+-- wyjście dawało czarny ekran i pętlę relogin. Zasada:
+--   * brak WAYLAND_DISPLAY/DISPLAY (sesja z DM / TTY) -> binarka na
+--     PIERWSZYM PLANIE, "blue start" wychodzi dopiero gdy ona się skończy
+--     (i zwraca jej kod wyjścia);
+--   * jest sesja graficzna (np. wywołanie z terminala na pulpicie) -> w tle,
+--     oddane od razu, jak dotychczas;
+--   * --foreground / -f oraz --background / -b wymuszają jeden z trybów.
+local function do_start(opt)
+    if not file_exists(BLUE_BIN) then
+        print_color("red", "Nie znaleziono binarki: " .. BLUE_BIN)
+        print("Spróbuj najpierw: blue update")
+        os.exit(1)
+    end
+
+    local foreground
+    if opt == "--foreground" or opt == "-f" then
+        foreground = true
+    elseif opt == "--background" or opt == "-b" then
+        foreground = false
+    elseif opt ~= "" then
+        print_color("red", "Nieznana opcja: " .. opt .. " (użyj --foreground lub --background)")
+        os.exit(2)
+    else
+        foreground = not in_graphical_session()
+    end
+
+    if foreground then
+        io.stdout:flush()
+        -- "exec" w podpowłoce: binarka zastępuje sh, więc nie zostaje
+        -- zbędny proces pośredni; Lua czeka na jej zakończenie.
+        local ok, code = exec_status(os.execute("exec " .. shell_quote(resolve_bin())))
+        os.exit(ok and 0 or code)
+    end
+
+    print("Uruchamiam Blue Environment...")
+    if spawn_detached("") then
+        print_color("green", "Blue Environment uruchomiony.")
+    else
+        print_color("red", "Nie udało się uruchomić Blue Environment.")
+        os.exit(1)
+    end
+end
+
+local function do_refresh()
+    print("Odświeżam Blue Environment...")
+    -- Ubijamy tylko powłokę (nie kompozytor, który ją uruchomił).
+    os.execute("pkill -f " .. shell_quote(SHELL_PATTERN) .. " || true")
+
+    if file_exists(BLUE_BIN) then
+        if spawn_detached("") then
+            print_color("green", "Blue Environment odświeżony.")
+        else
+            print_color("red", "Nie udało się ponownie uruchomić Blue Environment.")
+            os.exit(1)
+        end
+    else
+        print_color("red", "Brak binarki — uruchom blue update.")
+        os.exit(1)
+    end
+end
+
+local function do_kill()
+    print_color("yellow", "blue kill — placeholder (jeszcze niezaimplementowane)")
+    print("Planowane: czyste zatrzymanie procesu Blue Environment.")
+end
+
+local function do_plugins(action)
+    if action == "install" then
+        print_color("yellow", "blue plugins install — placeholder")
+    elseif action == "remove" then
+        print_color("yellow", "blue plugins remove — placeholder")
+    elseif action == "update" then
+        print_color("yellow", "blue plugins update — placeholder")
+    else
+        print_color("red", "Nieznana podkomenda plugins. Użyj: install | remove | update")
+    end
+end
+
+local function do_themes(action)
+    if action == "install" then
+        print_color("yellow", "blue themes install — placeholder")
+    elseif action == "remove" then
+        print_color("yellow", "blue themes remove — placeholder")
+    elseif action == "update" then
+        print_color("yellow", "blue themes update — placeholder")
+    else
+        print_color("red", "Nieznana podkomenda themes. Użyj: install | remove | update")
+    end
+end
+
+-- ============================================================
+--  GŁÓWNA LOGIKA
+-- ============================================================
+
+local cmd = arg[1] or ""
+local arg2 = arg[2] or ""
+
+if cmd == "" or cmd == "help" or cmd == "-h" or cmd == "--help" then
+    help()
+elseif cmd == "start" then
+    do_start(arg2)
+elseif cmd == "update" then
+    do_update()
+elseif cmd == "refresh" then
+    do_refresh()
+elseif cmd == "kill" then
+    do_kill()
+elseif cmd == "plugins" then
+    do_plugins(arg2)
+elseif cmd == "themes" then
+    do_themes(arg2)
+else
+    print_color("red", "Nieznana komenda: " .. cmd)
+    help()
+end
