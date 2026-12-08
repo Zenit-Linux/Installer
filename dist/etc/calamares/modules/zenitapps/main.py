@@ -7,6 +7,7 @@
 #   1. pakiet rpm z repozytoriów (pierwszy zainstalowalny z listy "packages"; "install_all": wszystkie z listy),
 #   2. gdy brak — Flatpak z Flathub ("flatpak"),
 #   3. Monitorix: pakiet, a gdy go nie ma — tarball z monitorix.org (zgodnie z https://www.monitorix.org/doc-opensuse.html).
+# Przed aplikacjami: Flatpak i Snap (od Canonical) — doinstalowywane, jeśli ich nie ma w systemie docelowym (ensure_package_managers).
 # Błąd pojedynczej aplikacji NIE przerywa instalacji systemu (ostrzeżenie w logu; lista wyników: /etc/zenit/apps).
 # Potem: zdejmuje blokadę Firefoksa i usuwa go, jeśli mimo blokady trafił do systemu, i ustawia domyślne aplikacje:
 #   /etc/xdg/mimeapps.list, /etc/xdg/kdeglobals (BrowserApplication/TerminalApplication), /etc/xdg/xdg-terminals.list,
@@ -80,6 +81,83 @@ def zypper_install_each(root, pkgs):
     if zypper_install(root, pkgs):
         return list(pkgs)
     return [p for p in pkgs if zypper_install(root, [p])]
+
+
+SNAP_REPO_BASE = "https://download.opensuse.org/repositories/system:/snappy/"
+
+
+def read_os_release(root):
+    """/etc/os-release docelowego systemu → słownik (ID, VERSION_ID…)."""
+    out = {}
+    try:
+        with open(root + "/etc/os-release", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                ln = raw.strip()
+                if "=" in ln and not ln.startswith("#"):
+                    k, v = ln.split("=", 1)
+                    out[k] = v.strip().strip('"')
+    except OSError:
+        pass
+    return out
+
+
+def snap_repo_url(root):
+    """Adres repozytorium system:snappy dla bazy docelowego systemu (Tumbleweed / Slowroll / Leap) albo None."""
+    osr = read_os_release(root)
+    oid = osr.get("ID", "")
+    if "tumbleweed" in oid:
+        return SNAP_REPO_BASE + "openSUSE_Tumbleweed"
+    if "slowroll" in oid:
+        return SNAP_REPO_BASE + "openSUSE_Slowroll"
+    if "leap" in oid and osr.get("VERSION_ID"):
+        return SNAP_REPO_BASE + "openSUSE_Leap_" + osr["VERSION_ID"]
+    return None
+
+
+def ensure_flatpak(root):
+    """Flatpak w systemie docelowym: pakiet (jeśli go nie ma) + zdalne repozytorium Flathub. Zwraca opis albo None."""
+    if not os.path.isfile(root + "/usr/bin/flatpak") and not rpm_installed(root, "flatpak"):
+        if not zypper_install(root, ["flatpak"]):
+            _log("warning", "nie udało się zainstalować flatpak")
+            return None
+    if not os.path.isfile(root + "/usr/bin/flatpak"):
+        return None
+    chroot_rc(root, ["flatpak", "remote-add", "--system", "--if-not-exists", "flathub", FLATHUB])
+    return "rpm:flatpak"
+
+
+def ensure_snap(root):
+    """Snap (snapd od Canonical): pakiet z repozytoriów, a gdy go tam nie ma — z repozytorium system:snappy dla danej bazy.
+    Włącza usługi (snapd.socket/service/apparmor — tylko tam, gdzie jest init, który je zna) i dowiązanie /snap
+    (snapy w trybie classic). Zwraca opis albo None. Błąd nie przerywa instalacji systemu."""
+    have = rpm_installed(root, "snapd")
+    if not have:
+        have = zypper_install(root, ["snapd"]) and rpm_installed(root, "snapd")
+    if not have:
+        url = snap_repo_url(root)
+        if url:
+            chroot_rc(root, ZYPPER + ["addrepo", "--refresh", "--check", url, "snappy"])
+            chroot_rc(root, ZYPPER + ["refresh", "snappy"])
+            have = zypper_install(root, ["snapd"]) and rpm_installed(root, "snapd")
+    if not have:
+        _log("warning", "nie udało się zainstalować snapd (ani z repozytoriów bazy, ani z system:snappy)")
+        return None
+    for unit in ("snapd.socket", "snapd.service", "snapd.apparmor.service"):
+        if not enable_unit(root, unit):
+            _log("warning", "nie udało się włączyć %s (snapd wymaga systemd — przy init=zenitd może nie działać)" % unit)
+    snapdir = root + "/var/lib/snapd/snap"
+    os.makedirs(snapdir, exist_ok=True)
+    if not os.path.lexists(root + "/snap"):
+        try:
+            os.symlink("/var/lib/snapd/snap", root + "/snap")
+        except OSError as e:
+            _log("warning", "dowiązanie /snap: %s" % e)
+    return "rpm:snapd"
+
+
+def ensure_package_managers(root):
+    """Flatpak + Snap w zainstalowanym systemie, jeśli ich nie ma. Zwraca {'flatpak': opis|'brak', 'snap': opis|'brak'}."""
+    return {"flatpak": ensure_flatpak(root) or "brak", "snap": ensure_snap(root) or "brak"}
 
 
 def install_flatpak(root, app_id):
@@ -249,6 +327,8 @@ def execute(root, catalogue=None):
 
     drop_firefox(root, data.get("lock_packages") or [])
 
+    pkgmgrs = ensure_package_managers(root)       # PRZED aplikacjami: część z nich ma Flatpaka jako zapas
+
     results = {}
     for app in apps:
         how = install_app(root, app)
@@ -264,6 +344,8 @@ def execute(root, catalogue=None):
         os.makedirs(root + "/etc/zenit", exist_ok=True)
         with open(root + "/etc/zenit/apps", "w", encoding="utf-8") as f:
             f.write("# Aplikacje domyślne: rola = sposób instalacji; domyślny plik .desktop w nawiasie\n")
+            for name, how in pkgmgrs.items():
+                f.write("%s = %s\n" % (name, how))
             for app in apps:
                 f.write("%s = %s%s\n" % (app["id"], results[app["id"]], " (%s)" % chosen[app["id"]] if app["id"] in chosen else ""))
     except OSError as e:
