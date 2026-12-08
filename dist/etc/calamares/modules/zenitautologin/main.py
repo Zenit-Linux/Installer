@@ -3,11 +3,7 @@
 #
 # Zenit Linux – moduł Calamares „zenitautologin”.
 #
-# Wybór autologinu pochodzi z DWÓCH miejsc przy tworzeniu użytkownika (wystarczy jedno):
-#   1. pole „Zaloguj automatycznie bez pytania o hasło” na ekranie „users” (Global Storage: autologinUser) — w motywie Zenit
-#      bywało niewidoczne, dlatego jest też:
-#   2. osobny ekran „Logowanie” zaraz po użytkowniku (packagechooser@zenitlogin; GS: packagechooser_zenitlogin = „autologin”
-#      albo „password”) — wtedy kontem do autologinu jest użytkownik z GS `username`.
+# Wybór autologinu to pole „Zaloguj automatycznie bez pytania o hasło” na ekranie „users” (Global Storage: autologinUser).
 # Samo pole tylko zapisuje wybór w Global Storage; konfigurację display managera robi zwykle
 # moduł `displaymanager`, którego Zenit nie używa (DM ustawia zenitdesktopjob). Ten moduł działa PO zenitlivecleanup
 # (który zeruje autologin konta live) i:
@@ -164,27 +160,8 @@ def execute(root, user, catalogue=None):
     return None
 
 
-def choose_user(checkbox_user, choice, username):
-    """Konto do autologinu albo '' (brak). checkbox_user = GS autologinUser (pole na ekranie użytkownika),
-    choice = GS packagechooser_zenitlogin (ekran „Logowanie”), username = GS username (nowe konto)."""
-    user = str(checkbox_user or "").strip()
-    if user:
-        return user
-    picks = [x.strip() for x in str(choice or "").split(",")]
-    if "autologin" in picks:
-        return str(username or "").strip()
-    return ""
-
-
-def _gs(gs, key):
-    try:
-        return gs.value(key) if gs.contains(key) else ""
-    except AttributeError:
-        return ""
-
-
 def run():
     gs = libcalamares.globalstorage
     root = gs.value("rootMountPoint") if gs.contains("rootMountPoint") else None
-    user = choose_user(_gs(gs, "autologinUser"), _gs(gs, "packagechooser_zenitlogin"), _gs(gs, "username"))
-    return execute(root, user)
+    user = gs.value("autologinUser") if gs.contains("autologinUser") else ""
+    return execute(root, str(user or ""))
