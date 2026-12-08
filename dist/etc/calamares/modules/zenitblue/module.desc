@@ -1,0 +1,7 @@
+---
+# Moduł typu job w Pythonie: Blue Environment (labwc + binarka z GitHuba + konfiguracja).
+type:      "job"
+name:      "zenitblue"
+interface: "python"
+script:    "main.py"
+noconfig:  true
