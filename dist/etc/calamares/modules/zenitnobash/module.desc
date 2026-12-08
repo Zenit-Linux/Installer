@@ -1,0 +1,7 @@
+---
+# Moduł typu job w Pythonie: ostatnia, bezpieczna próba usunięcia basha.
+type:      "job"
+name:      "zenitnobash"
+interface: "python"
+script:    "main.py"
+noconfig:  true
