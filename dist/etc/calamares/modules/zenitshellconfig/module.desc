@@ -1,0 +1,7 @@
+---
+# Moduł typu job w Pythonie: konfiguracja fish i fastfetch z repozytorium Zenit-Linux/shell-config.
+type:      "job"
+name:      "zenitshellconfig"
+interface: "python"
+script:    "main.py"
+noconfig:  true
