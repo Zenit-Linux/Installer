@@ -76,3 +76,10 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 
 /* Teksty pomocnicze Calamares */
 QLabel#welcomeText, QLabel#titleLabel { color: #BCD6F2; }
+
+/* Ekran tworzenia użytkownika: pola wyboru (m.in. „Zaloguj automatycznie bez pytania o hasło”) muszą być wyraźnie widoczne.
+   Calamares ustawia własną paletę dla części etykiet, przez co tekst bywał ciemny na ciemnym tle — kolor jest tu wymuszony. */
+QCheckBox { color: #E6EEFA; spacing: 8px; padding: 2px 0; }
+QCheckBox#checkBoxDoAutoLogin { color: #BCD6F2; font-weight: bold; }
+QCheckBox#checkBoxReusePassword, QCheckBox#checkBoxValidatePassword { color: #E6EEFA; }
+QCheckBox:disabled { color: #5F7396; }
