@@ -10,6 +10,12 @@
 # wybranych menedżerów okien. Każde wejście jest bezpieczne: skrypt jest idempotentny (znacznik w ~/.config/zenit/) i
 # pilnuje, by w jednej sesji pracowała tylko jedna jego kopia. Po pierwszym sukcesie nigdy więcej nie nadpisuje tapety
 # wybranej przez użytkownika.
+#
+# „Sukces” = tapeta ZWERYFIKOWANA (Plasma: wpis w plasma-org.kde.plasma.desktop-appletsrc). Wcześniej znacznik powstawał
+# po pierwszym kodzie 0 z plasma-apply-wallpaperimage — a przy pierwszym logowaniu plasmashell jeszcze tworzył domyślny
+# układ pulpitu i nadpisywał tapetę, po czym znacznik blokował każdą następną próbę (zostawała tapeta openSUSE).
+# Teraz: czekamy na plasmashell, ustawiamy, sprawdzamy zapis i ponawiamy; znacznik dopiero po sukcesie albo po 3 nieudanych
+# logowaniach (żeby nie nadpisywać tapety wybranej potem przez użytkownika). Przebieg: ~/.cache/zenit/wallpaper.log
 CONF="${ZENIT_WALLPAPER_CONF:-/etc/zenit/wallpaper.conf}"
 DEFAULT_WALLPAPER="/usr/share/wallpapers/Wallpaper6.png"
 [ -r "$CONF" ] && . "$CONF"
@@ -49,9 +55,21 @@ case "$de" in
     *) key="${de%%:*}"; [ -n "$key" ] || key=generic ;;
 esac
 
+# Blue Environment (labwc) ma własne ustawienia tapety w powłoce — nie malujemy pod nią swaybg
+case "$de" in *blue*|*hackeros*) exit 0 ;; esac
+[ -z "${BLUE_NATIVE_BACKEND:-}${BLUE_COMPOSITOR_PID:-}" ] || exit 0
+
 STATE="${XDG_CONFIG_HOME:-$HOME/.config}/zenit"
 MARK="$STATE/wallpaper-applied-$key"
+ATT="$STATE/wallpaper-attempts-$key"
 [ "$FORCE" = 1 ] || [ ! -e "$MARK" ] || exit 0
+
+LOGDIR="${XDG_CACHE_HOME:-$HOME/.cache}/zenit"
+LOGF="$LOGDIR/wallpaper.log"
+mkdir -p "$LOGDIR" 2>/dev/null
+[ "$(wc -c < "$LOGF" 2>/dev/null || echo 0)" -lt 100000 ] || : > "$LOGF"
+log() { printf '%s %s\n' "$(date '+%F %T' 2>/dev/null)" "$*" >> "$LOGF" 2>/dev/null; return 0; }
+log "start: de=$de key=$key wp=$WP wait=$WAIT force=$FORCE wayland=${WAYLAND_DISPLAY:-} display=${DISPLAY:-}"
 
 # jedna kopia na sesję (mkdir jest atomowe)
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/zenit-wallpaper-$(id -u).lock"
@@ -88,12 +106,47 @@ retry() { # retry LICZBA PRZERWA polecenie...
 
 uri="file://$WP"
 
-set_plasma() {
-    if have plasma-apply-wallpaperimage; then retry 30 2 plasma-apply-wallpaperimage "$WP" >/dev/null 2>&1; return $?; fi
+plasma_rc() { printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc"; }
+plasma_verified() { f="$(plasma_rc)"; [ -r "$f" ] && grep -q "$(basename "$WP")" "$f"; }
+
+# czasy (sekundy) można skrócić zmiennymi — używają ich testy: ZENIT_WP_PLASMA_WAIT, ZENIT_WP_SETTLE, ZENIT_WP_TRIES, ZENIT_WP_POLL, ZENIT_WP_PAUSE
+P_WAIT="${ZENIT_WP_PLASMA_WAIT:-120}"; P_SETTLE="${ZENIT_WP_SETTLE:-8}"; P_TRIES="${ZENIT_WP_TRIES:-8}"
+P_POLL="${ZENIT_WP_POLL:-2}"; P_PAUSE="${ZENIT_WP_PAUSE:-3}"
+
+# plasmashell przy pierwszym logowaniu tworzy domyślny układ (ze swoją tapetą) — ustawiamy dopiero po nim
+wait_plasmashell() {
+    have pgrep || { sleep "$P_SETTLE"; return 0; }
+    n=0
+    while [ "$n" -lt "$P_WAIT" ]; do
+        pgrep -u "$(id -u)" -x plasmashell >/dev/null 2>&1 && { sleep "$P_SETTLE"; return 0; }
+        sleep 1; n=$((n + 1))
+    done
+    return 1
+}
+
+apply_plasma_once() {
+    if have plasma-apply-wallpaperimage; then plasma-apply-wallpaperimage "$WP"; return $?; fi
     q=""; for c in qdbus6 qdbus-qt6 qdbus qdbus-qt5; do have "$c" && q="$c" && break; done
     [ -n "$q" ] || return 1
     js="var all=desktops();for(var i=0;i<all.length;i++){var d=all[i];d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=['Wallpaper','org.kde.image','General'];d.writeConfig('Image','$uri');}"
-    retry 30 2 "$q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$js" >/dev/null 2>&1
+    "$q" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$js"
+}
+
+set_plasma() {
+    wait_plasmashell || log "plasmashell nie wystartował w ${P_WAIT} s — próbuję mimo to"
+    t=0
+    while [ "$t" -lt "$P_TRIES" ]; do
+        apply_plasma_once >/dev/null 2>&1; r=$?
+        log "plasma: próba $((t + 1)) → kod $r"
+        v=0                                              # Plasma zapisuje konfigurację z opóźnieniem — poczekaj na wpis
+        while [ "$v" -lt 8 ]; do
+            plasma_verified && { log "plasma: tapeta zapisana w $(plasma_rc)"; return 0; }
+            sleep "$P_POLL"; v=$((v + 1))
+        done
+        t=$((t + 1)); sleep "$P_PAUSE"
+    done
+    log "plasma: nie udało się zweryfikować tapety po $P_TRIES próbach"
+    return 1
 }
 set_gsettings() { # schema klucz...
     have gsettings || return 1
@@ -167,7 +220,12 @@ case "$key" in
         else set_x11_root; rc=$?; fi ;;
 esac
 
+mkdir -p "$STATE" 2>/dev/null
 if [ "$rc" = 0 ]; then
-    mkdir -p "$STATE" 2>/dev/null && : > "$MARK"
+    : > "$MARK"; rm -f "$ATT"; log "gotowe: znacznik $MARK"
+else
+    n="$(cat "$ATT" 2>/dev/null || echo 0)"; n=$((n + 1)); printf '%s\n' "$n" > "$ATT"
+    log "nieudane (kod $rc), próba logowania $n/3"
+    [ "$n" -lt 3 ] || { : > "$MARK"; log "3 nieudane logowania — kończę próby (znacznik)"; }
 fi
 exit 0
