@@ -28,10 +28,16 @@ desktops:
    desc: "Lekkie środowisko oparte na Qt – szybkie i oszczędne.",
    packages: ["pattern:lxqt"],
    preview: {layout: panel-bottom, accent: "#4CA3DD", wall: ["#232F3E", "#5B86E5"]}}
-- {id: blue, name: "Blue Environment", session: "", type: "Wkrótce", dm: sddm, placeholder: true,
-   desc: "Własne środowisko Zenit Linux – w przygotowaniu. Placeholder.",
-   packages: [],
+- {id: blue, name: "Blue Environment", session: "blue-environment.desktop", type: "Wayland", dm: sddm, bases: [tumbleweed, slowroll],
+   desc: "Własne środowisko Zenit Linux: powłoka Blue Environment na kompozytorze labwc. Najnowsza wersja pobierana z GitHuba podczas instalacji.",
+   packages: ["labwc", "wlr-randr", "wl-clipboard", "grim", "slurp", "foot", "seatd", "curl", "lua54", "xdg-desktop-portal-wlr",
+             "libwebkit2gtk-4_1-0", "libgtk-3-0", "libsoup-3_0-0", "libjavascriptcoregtk-4_1-0"],
+   postinstall: zenitblue,
    preview: {layout: top-dock, accent: "#2F6BFF", wall: ["#0A1B4D", "#2F6BFF"]}}
+- {id: zenit-plasma, name: "Zenit Plasma (nazwa robocza)", session: "plasma.desktop", type: "X11 + Wayland", dm: sddm, placeholder: true,
+   desc: "KDE Plasma ze specjalną konfiguracją Zenit Linux (upiększony i dopracowany wygląd) – w przygotowaniu. Placeholder.",
+   packages: [],
+   preview: {layout: panel-bottom, accent: "#74A4E3", wall: ["#0A0F1C", "#153E7F"]}}
 - {id: mate, name: "MATE", session: "mate.desktop", type: "X11", dm: sddm,
    desc: "Klasyczny pulpit w tradycji GNOME 2.",
    packages: ["pattern:mate_basis"],
@@ -98,7 +104,7 @@ common:
   x11: ["xorg-x11-server", "xf86-input-libinput", "xrdb", "xsetroot"]
   wayland: ["xorg-x11-server-Xwayland"]
 # Pakiety bazowe instalowane zawsze (opcjonalne — brak/konflikt pojedynczego pakietu nie przerywa instalacji)
-base_packages: ["NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber", "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "plymouth", "firewalld"]
+base_packages: ["NetworkManager", "NetworkManager-applet", "bluez", "pipewire", "pipewire-pulseaudio", "wireplumber", "xdg-user-dirs", "xdg-desktop-portal", "flatpak", "plymouth", "firewalld", "fish", "fastfetch"]
 dm_packages:
   sddm: ["sddm", "sddm-qt6"]
   gdm: ["gdm"]
@@ -118,3 +124,4 @@ apps:
 - {"id": "files", "role": "Pliki", "name": "PCManFM", "packages": ["pcmanfm"], "flatpak": "", "desktop": ["pcmanfm.desktop"], "mimes": ["inode/directory"]}
 - {"id": "office", "role": "Dokumenty", "name": "LibreOffice", "packages": ["libreoffice", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress", "libreoffice-draw", "libreoffice-l10n-pl"], "flatpak": "org.libreoffice.LibreOffice", "desktop": ["libreoffice-writer.desktop", "org.libreoffice.LibreOffice.writer.desktop"], "mime_desktops": {"libreoffice-writer.desktop": ["application/vnd.oasis.opendocument.text", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/rtf"], "libreoffice-calc.desktop": ["application/vnd.oasis.opendocument.spreadsheet", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv"], "libreoffice-impress.desktop": ["application/vnd.oasis.opendocument.presentation", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]}, "mimes": [], "install_all": true}
 - {"id": "archives", "role": "Archiwa", "name": "PeaZip", "packages": ["peazip"], "flatpak": "io.github.peazip.PeaZip", "desktop": ["peazip.desktop", "io.github.peazip.PeaZip.desktop"], "mimes": ["application/zip", "application/x-7z-compressed", "application/x-tar", "application/gzip", "application/x-bzip2", "application/x-xz", "application/zstd", "application/vnd.rar", "application/x-rar", "application/x-compressed-tar", "application/x-bzip-compressed-tar", "application/x-xz-compressed-tar"]}
+- {"id": "store", "role": "Sklep z oprogramowaniem", "name": "Plasma Discover", "packages": ["discover6", "discover6-backend-flatpak", "discover6-backend-packagekit", "discover6-notifier", "discover", "discover-backend-flatpak", "discover-backend-packagekit", "discover-notifier"], "flatpak": "", "desktop": ["org.kde.discover.desktop"], "mimes": ["x-scheme-handler/appstream", "application/vnd.flatpak.ref", "application/vnd.flatpak.repo", "application/vnd.flatpak"], "install_all": true}
