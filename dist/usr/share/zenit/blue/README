@@ -1,0 +1,5 @@
+Migawka plików Blue Environment (z repozytorium HackerOS-Linux-System/Blue-Environment, wersja źródeł 0.9.0).
+Używa jej zenit-blue-update TYLKO gdy nie da się pobrać aktualnych plików z GitHuba (brak sieci/GitHub nie odpowiada).
+  blue            launcher (Lua)           ← scripts/tools/blue
+  labwc/*         szablony konfiguracji    ← src-tauri/resources/labwc/ (z placeholderami @CTL@, @XKB_LAYOUT@, …)
+Binarki Blue Environment tu nie ma — zawsze pobierana z GitHub Releases.
