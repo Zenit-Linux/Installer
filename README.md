@@ -17,6 +17,8 @@ Konfiguracja Calamares dla **Zenit Linux** (baza: openSUSE Tumbleweed) i pochodn
 | Instalacja GRUB-a (UEFI/BIOS) z kontrolą wymagań i trybami awaryjnymi | `dist/etc/calamares/modules/zenitbootloader/` |
 | Aplikacje domyślne, usunięcie Firefoksa, usługi bazowe | `modules/zenitapps/`, `modules/zenitdesktopjob/` |
 | Domyślna tapeta (Wallpaper6.png) we wszystkich środowiskach | `dist/usr/lib/zenit/wallpaper-setup`, `dist/usr/bin/zenit-wallpaper`, `modules/zenitwallpaper/` |
+| Blue Environment (labwc + powłoka z GitHuba, aktualizacje) | `modules/zenitblue/`, `dist/usr/bin/zenit-blue-update`, `dist/usr/share/zenit/blue/` |
+| Flatpak + Snap, fish + fastfetch (+ konfiguracja z shell-config), próba usunięcia basha, ekran „Logowanie” | `modules/zenitapps/`, `modules/zenitshell/`, `modules/zenitshellconfig/`, `modules/zenitnobash/`, `modules/packagechooser_zenitlogin.conf` |
 | Build / instalacja / narzędzia | `build.sh`, `install.sh`, `tools/` |
 
 ## Szybki start
@@ -44,7 +46,7 @@ w `assets/zenit-logo.png`, i uruchom `./build.sh swoj.conf`. Środowiska niedost
 Ekran wyboru to `packagechooser@zenitdesktop` – wbudowany moduł Calamaresa (lista z opisem i podglądem, wybór wielokrotny).
 Calamares nie ładuje własnych modułów QML (interfejsy modułów: tylko `qtplugin`, `python`, `process`), dlatego nie ma tu własnego `.qml`.
 Konfigurację (`modules/packagechooser_zenitdesktop.conf`) generuje `tools/gen_packagechooser.py` (albo zlb) z katalogu środowisk –
-bez placeholderów (np. **Blue Environment**) i bez środowisk niedostępnych w bazie. Wybór ląduje w Global Storage
+bez placeholderów (obecnie **Zenit Plasma** – przyszła specjalna konfiguracja Plasmy, nazwa robocza) i bez środowisk niedostępnych w bazie. Wybór ląduje w Global Storage
 (`packagechooser_zenitdesktop`, id po przecinku; pierwsze = domyślne), a `zenitdesktopjob` instaluje przez `zypper`
 (wzorce `pattern:` lub listy pakietów), dobiera wspólne pakiety X11/Wayland i ustawia display manager (SDDM; GDM dla GNOME jako domyślnego).
 
@@ -91,11 +93,46 @@ Domyślną tapetą każdego zainstalowanego środowiska jest `/usr/share/wallpap
 | moduł Calamares `zenitwallpaper` | po `zenitdesktopjob` i przed `shellprocess@atomic`: dokopiowuje tapety z systemu live, gdyby brakowało ich w docelowym, instaluje `feh`/`swaybg` (opcjonalnie) i uruchamia `wallpaper-setup` w chroocie |
 | `desktops.yaml/json` | `feh` (menedżery okien X11) i `swaybg` (kompozytory Wayland) dopisane tam, gdzie środowisko nie ma własnego narzędzia do tapety |
 
+**Poprawka „tapeta po instalacji”:** wcześniej `zenit-wallpaper` zapisywał znacznik „zrobione” po pierwszym kodzie 0 z `plasma-apply-wallpaperimage`, a przy pierwszym logowaniu
+`plasmashell` jeszcze tworzył domyślny układ pulpitu i nadpisywał tapetę — znacznik blokował każdą późniejszą próbę. Teraz skrypt czeka na `plasmashell`, ustawia tapetę, **sprawdza wpis
+w `plasma-org.kde.plasma.desktop-appletsrc`**, ponawia i znacznik zapisuje dopiero po sukcesie (albo po 3 nieudanych logowaniach). Przebieg każdej próby: `~/.cache/zenit/wallpaper.log`
+(przy dalszych kłopotach to jest pierwszy plik do obejrzenia). Blue Environment jest pomijany.
+
 Ręczne przywrócenie domyślnej tapety: `zenit-wallpaper --force`. Zmiana domyślnej: edytuj `DEFAULT_WALLPAPER` w `/etc/zenit/wallpaper.conf` (i uruchom `sh /usr/lib/zenit/wallpaper-setup`).
 
 **Nie zweryfikowane na prawdziwym systemie:** logika skryptów i modułu ma testy z atrapami narzędzi (`tests/test_bridge.zsharp`), ale
 żadne środowisko nie było uruchomione. Najmniej pewne są: Enlightenment (`enlightenment_remote -desktop-bg-add`), COSMIC (format
 plików cosmic-bg) oraz nazwy monitorów w domyślnym `xfce4-desktop.xml` (Xfce i tak dopina się przez `xfconf-query`).
+
+## Blue Environment (moduł `zenitblue`, narzędzie `zenit-blue-update`)
+
+Blue Environment to już pełnoprawne środowisko (nie placeholder): powłoka Blue (Tauri + Svelte) działająca na kompozytorze **labwc**.
+Pakiety (labwc, wlr-randr, wl-clipboard, grim, slurp, foot, seatd, curl, Lua, WebKitGTK…) instaluje `zenitdesktopjob` z katalogu środowisk,
+a moduł `zenitblue` (po `zenitapps`, przed `zenitwallpaper`; uruchamia się tylko, gdy wybrano „blue”) woła w chroocie
+`zenit-blue-update install --config-dir /etc/skel/.config/labwc`:
+
+| Co | Skąd | Dokąd |
+|---|---|---|
+| binarka `blue-environment` | **najnowsze wydanie** na GitHub Releases (bez wpisanego numeru wersji) | `/usr/share/Blue-Environment/blue-environment` + `.version` |
+| launcher `blue` | `scripts/tools/blue` z repozytorium (Lua; bez Lua — zapasowy launcher w sh) | `/usr/local/bin/blue` |
+| konfiguracja labwc | `src-tauri/resources/labwc/{rc.xml,menu.xml,autostart,environment,themerc}` (znacznik wydania, potem `main`; zapas: migawka w `dist/usr/share/zenit/blue/`) z podstawionymi `@CTL@`, `@XKB_LAYOUT@` (układ z Calamaresa), marginesami | `/etc/skel/.config/labwc` → kopia do `~/.config/labwc` konta z instalatora; theme w `/usr/share/themes/Blue-Environment` |
+| sesja SDDM | generowana | `/usr/share/wayland-sessions/blue-environment.desktop` (`TryExec` — bez binarki sesja się nie pokazuje) + `/etc/xdg/Blue-Environment/config.hk` z `compositor => labwc` |
+
+**Skąd „najnowsza wersja”.** Kolejność źródeł: przekierowanie `github.com/<repo>/releases/latest` → API GitHuba → `config/version.hacker` → zapasowe `v0.8`
+(`ZENIT_BLUE_FALLBACK_TAG`). Kolejne źródło jest próbowane, gdy poprzednie nie ma pliku — to ważne, bo `version.hacker` na gałęzi `main`
+bywa **przed** opublikowanym wydaniem (w chwili pisania: źródła 0.9, ostatnie wydanie v0.8, a `…/download/v0.9/blue-environment` daje 404).
+Pobrany plik musi być binarką ELF ≥ 1 MB. Nowe wydania nie wymagają zmian w instalatorze; w zainstalowanym systemie:
+
+```
+sudo zenit-blue-update status      # zainstalowana / najnowsza
+sudo zenit-blue-update update      # tylko gdy jest nowsze wydanie (nigdy nie cofa wersji); --force wymusza
+sudo zenit-blue-update install     # ponowna pełna instalacja (np. po nieudanym pobraniu w instalatorze)
+```
+
+(`blue update` z samego Blue też działa — czyta `.version`, który zapisujemy.) Gdy Blue jest **pierwszym** wybranym środowiskiem, a binarki nie da się
+pobrać, instalacja kończy się błędem (inaczej domyślna sesja by nie wstała); dla Blue wybranego dodatkowo to tylko ostrzeżenie w logu.
+Blue nie jest oferowany jako środowisko trybu `live-desktop` (binarka pobierana jest dopiero w instalatorze).
+`zenit-wallpaper` pomija Blue (ma własne ustawienia tapety).
 
 ## Aplikacje domyślne i usługi (zenitapps)
 
@@ -114,6 +151,11 @@ Katalog `apps` w `desktops.yaml/json` + moduł `zenitapps` (po `zenitdesktopjob`
 | pliki | PCManFM | `pcmanfm` |
 | dokumenty | LibreOffice | `libreoffice` + Writer/Calc/Impress/Draw + `libreoffice-l10n-pl` |
 | archiwa | PeaZip | `peazip` (Flatpak `io.github.peazip.PeaZip`) |
+| sklep z oprogramowaniem | Plasma Discover | `discover6` + backendy flatpak/packagekit (`discover` na starszych bazach); domyślny dla `appstream:` i plików `.flatpakref` |
+
+**Flatpak i Snap (od Canonical)** — `zenitapps` robi to PRZED aplikacjami: gdy w systemie docelowym nie ma `flatpak`, instaluje go i dodaje Flathub; gdy nie ma `snapd`, instaluje go z
+repozytoriów bazy, a jeśli go tam nie ma — dodaje repozytorium `system:snappy` dla danej bazy (Tumbleweed/Slowroll/Leap), włącza `snapd.socket/service/apparmor` i dowiązanie `/snap`.
+Snap wymaga systemd — przy `init=zenitd` usługi się nie uruchomią (ostrzeżenie w logu, instalacja nie jest przerywana). Wynik: `/etc/zenit/apps`.
 
 Domyślne ustawia `write_defaults`: `/etc/xdg/mimeapps.list` (typy MIME i schematy http/https), `/etc/xdg/kdeglobals` (`BrowserApplication`,
 `TerminalApplication`), `/etc/xdg/xdg-terminals.list`, `/etc/profile.d/zenit-defaults.sh`. Używany jest plik `.desktop`, który faktycznie
@@ -132,9 +174,24 @@ dodatkowo wyłącza `wicked`) i loguje ostrzeżenie dla każdej, której nie uda
 
 ## Użytkownik, autologin i system plików
 
-* **Autologin:** na ekranie tworzenia użytkownika jest pole „Zaloguj automatycznie bez pytania o hasło” (domyślnie odznaczone; `users.conf` → `doAutologin: true` zaznacza je domyślnie).
-  Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
+* **Autologin:** wybór jest przy tworzeniu użytkownika w **dwóch** miejscach (wystarczy jedno): pole „Zaloguj automatycznie bez pytania o hasło” na ekranie
+  użytkownika (w motywie Zenit bywało niewidoczne — styl `QCheckBox#checkBoxDoAutoLogin` w `stylesheet.qss` wymusza teraz kolor) oraz osobny, czytelny ekran
+  **„Logowanie”** zaraz po nim (`packagechooser@zenitlogin`, `modules/packagechooser_zenitlogin.conf`: „Pytaj o hasło” / „Zaloguj automatycznie”; domyślnie hasło).
+  Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`; `choose_user()` łączy oba źródła): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
   sesja = pierwsze wybrane środowisko, konto dostaje grupy `autologin`/`nopasswdlogin`.
+* **Powłoka:** domyślną powłoką jest **fish** (`users.conf` → `userShell: /usr/bin/fish`; moduł `zenitshell` upewnia się, że fish i fastfetch są w systemie, wpisuje fisha do
+  `/etc/shells` i ustawia go roota i nowemu kontu — gdy fisha nie ma, konto wraca do `/bin/bash`, żeby dało się zalogować). fish nie czyta `/etc/profile.d/*.sh`,
+  dlatego `ZS_HOME` i ścieżki snap/flatpak są w `/etc/fish/conf.d/zenit-env.fish` (repozytorium Zenit).
+* **Konfiguracja fish i fastfetch (`zenitshellconfig`, po `zenitshell`):** gotowa konfiguracja z repozytorium
+  [Zenit-Linux/shell-config](https://github.com/Zenit-Linux/shell-config) (prompt, kolory, skróty `abbr`, `fish_greeting` z fastfetch i logo Zenit). Moduł pobiera **aktualny stan
+  gałęzi `main`** (tarball z codeload.github.com — zmiany w tamtym repozytorium trafiają do kolejnych instalacji bez edycji instalatora), a gdy sieć zawiedzie, używa migawki z obrazu
+  (`dist/usr/share/zenit/shell-config`). Kopiuje `fish/` i `fastfetch/` do `/etc/skel/.config` (przyszli użytkownicy), `/root/.config` i `~/.config` konta z instalatora, z właścicielem
+  plików; identyczny plik pomija, różniący się zachowuje jako `*.zenit-bak-RRRRMMDD-GGMMSS` (jak `install.zsharp`). Celowo robi to natywnie w Pythonie, a **nie** przez `zsi install.zsharp`
+  (ten wymaga zsi, sudo i `$SUDO_USER`, a w Calamaresie działamy jako root na zamontowanym systemie; pakiety i powłokę ustawia `zenitshell`). Błąd tego kroku nie przerywa instalacji.
+  Przełączniki użytkownika: `set -gx ZENIT_FASTFETCH 0` (bez fastfetch przy starcie) i własne ustawienia w `~/.config/fish/conf.d/99-local.fish`.
+* **Bash:** moduł `zenitnobash` (tuż przed `umount`) próbuje go usunąć **bezpiecznie**: `rpm -e` bez `--nodeps`, tylko gdy fish jest na miejscu, `/bin/sh` nie należy do pakietu bash
+  i rpm nie widzi pakietów, które go wymagają. Na openSUSE bash **zostaje** — wymagają go `dracut` (initramfs, aktualizacje jądra) i skrypty rpm (`/bin/sh`), a Calamares/zlb
+  też wołają `sh`. Powód zapisuje `/etc/zenit/shell-status`. To świadoma decyzja „jeśli niczego nie psuje”.
 * **System plików:** zawsze Btrfs (`partition.conf`: `availableFileSystemTypes: ["btrfs"]`, `allowManualPartitioning: false`). Użytkownik wybiera tylko dysk i sposób instalacji; układ subwoluminów w `mount.conf`.
 
 ## Wymagane pakiety w obrazie live
