@@ -1,0 +1,350 @@
+#!/bin/sh
+# Zenit Linux — instalacja i aktualizacja Blue Environment (powłoka na kompozytorze labwc).
+#
+#   zenit-blue-update install            pełna instalacja: binarka + launcher `blue` + sesja SDDM + konfiguracja labwc
+#   zenit-blue-update update             nowsza binarka, jeśli jest nowsze wydanie (bez ruszania konfiguracji)
+#   zenit-blue-update config             (ponownie) konfiguracja labwc systemowa; istniejących plików nie nadpisuje
+#   zenit-blue-update status             wersja zainstalowana i najnowsza dostępna
+#
+#   --force          nadpisz także to, co już jest (binarkę tej samej wersji; pliki konfiguracji — z kopią *.zenit-bak)
+#   --version TAG    konkretne wydanie (np. v0.8) zamiast najnowszego
+#   --config-dir D   gdzie wpisać konfigurację labwc (domyślnie /etc/xdg/labwc; instalator używa /etc/skel/.config/labwc,
+#                    a potem kopiuje ją do konta użytkownika — Blue korzysta z ~/.config/labwc, a pliki systemowe pakietu
+#                    labwc (domyślne rc.xml itd.) zostają nietknięte)
+#   --root DIR       instaluj do katalogu DIR zamiast do / (testy, chroot z zewnątrz)
+#   --no-binary / --no-config / --no-session   pomiń część instalacji
+#
+# Skąd co się bierze (najnowsza wersja, bez wpisanych na sztywno numerów — autor Blue Environment może wydawać nowe):
+#   binarka   GitHub Releases: najnowsze WYDANIE (przekierowanie /releases/latest → API → plik config/version.hacker →
+#             zapasowe ZENIT_BLUE_FALLBACK_TAG). Kolejne źródło jest próbowane, gdy poprzednie nie ma pliku — tak bywa, gdy
+#             version.hacker na gałęzi main wyprzedza opublikowane wydania (źródła 0.9, wydanie 0.8).
+#   launcher  scripts/tools/blue z repozytorium (Lua); bez Lua — zapasowy launcher w sh.
+#   labwc     src-tauri/resources/labwc/{rc.xml,menu.xml,autostart,environment,themerc} z repozytorium (znacznik wydania, potem
+#             main), a gdy sieć zawiedzie — migawka z /usr/share/zenit/blue (dostarczona z instalatorem).
+# Wszystko jest nadpisywalne zmiennymi ZENIT_BLUE_* (patrz niżej) — m.in. do testów na lokalnych kopiach.
+set -u
+
+REPO="${ZENIT_BLUE_REPO:-HackerOS-Linux-System/Blue-Environment}"
+GH="${ZENIT_BLUE_GITHUB:-https://github.com}"
+RAW="${ZENIT_BLUE_RAW:-https://raw.githubusercontent.com}"
+API="${ZENIT_BLUE_API:-https://api.github.com}"
+ASSET="${ZENIT_BLUE_ASSET:-blue-environment}"
+FALLBACK_TAG="${ZENIT_BLUE_FALLBACK_TAG:-v0.8}"
+SNAPSHOT="${ZENIT_BLUE_SNAPSHOT:-/usr/share/zenit/blue}"
+BIN_REL="usr/share/Blue-Environment/blue-environment"
+VER_REL="usr/share/Blue-Environment/.version"
+MIN_SIZE=1000000
+
+CFGDIR="/etc/xdg/labwc"; ROOT=""; FORCE=0; WANT_TAG=""; DO_BIN=1; DO_CFG=1; DO_SES=1; CMD=""
+TMP=""
+
+say()  { printf '%s\n' "zenit-blue-update: $*"; }
+warn() { printf '%s\n' "zenit-blue-update: UWAGA: $*" >&2; }
+die()  { printf '%s\n' "zenit-blue-update: BŁĄD: $*" >&2; cleanup; exit 1; }
+cleanup() { [ -n "$TMP" ] && [ -d "$TMP" ] && rm -rf "$TMP"; TMP=""; return 0; }
+trap cleanup EXIT INT TERM
+
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# ── argumenty ──
+while [ $# -gt 0 ]; do
+    case "$1" in
+        install|update|config|status) CMD="$1" ;;
+        --force) FORCE=1 ;;
+        --version) shift; [ $# -gt 0 ] || die "--version wymaga argumentu"; WANT_TAG="$1" ;;
+        --config-dir) shift; [ $# -gt 0 ] || die "--config-dir wymaga argumentu"; CFGDIR="/${1#/}"; CFGDIR="${CFGDIR%/}" ;;
+        --root) shift; [ $# -gt 0 ] || die "--root wymaga argumentu"; ROOT="${1%/}" ;;
+        --no-binary) DO_BIN=0 ;;
+        --no-config) DO_CFG=0 ;;
+        --no-session) DO_SES=0 ;;
+        -h|--help|help) usage; exit 0 ;;
+        *) usage >&2; die "nieznany argument: $1" ;;
+    esac
+    shift
+done
+[ -n "$CMD" ] || { usage >&2; exit 2; }
+
+BIN="$ROOT/$BIN_REL"
+VERF="$ROOT/$VER_REL"
+
+mkdir -p "$ROOT/tmp" 2>/dev/null
+TMP="$(mktemp -d "${ROOT:-}/tmp/zenit-blue.XXXXXX" 2>/dev/null || mktemp -d /tmp/zenit-blue.XXXXXX)" || die "nie można utworzyć katalogu tymczasowego"
+
+# ── sieć ──
+fetch() { # URL PLIK — 0 gdy pobrano
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$2" "$1" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 30 -t 3 -O "$2" "$1" 2>/dev/null
+    else
+        die "brak curl i wget — zainstaluj curl"
+    fi
+}
+
+is_elf() { [ -f "$1" ] && [ "$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')" = "7f454c46" ]; }
+size_of() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
+
+strip_v() { printf '%s' "${1#v}"; }
+
+# a > b ? (wersje x.y[.z]; sort -V)
+ver_gt() {
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
+}
+
+installed_version() { [ -r "$VERF" ] && tr -d ' \r\n' < "$VERF" || printf ''; }
+
+# ── ustalanie wydania ──
+tag_from_redirect() {
+    u="$(curl -fsSIL --connect-timeout 20 -o /dev/null -w '%{url_effective}' "$GH/$REPO/releases/latest" 2>/dev/null)" || return 1
+    case "$u" in */releases/tag/*) printf '%s\n' "${u##*/}" ;; *) return 1 ;; esac
+}
+tag_from_api() {
+    f="$TMP/api.json"
+    fetch "$API/repos/$REPO/releases/latest" "$f" || return 1
+    t="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n1)"
+    [ -n "$t" ] && printf '%s\n' "$t"
+}
+tag_from_version_file() {
+    f="$TMP/version.hacker"
+    fetch "$RAW/$REPO/main/config/version.hacker" "$f" || return 1
+    v="$(grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' "$f" | head -n1)"
+    [ -n "$v" ] && printf 'v%s\n' "$v"
+}
+
+# kandydaci na tag, po jednym w linii, bez powtórzeń; pierwszy = najbardziej preferowany
+candidate_tags() {
+    if [ -n "$WANT_TAG" ]; then printf '%s\n' "$WANT_TAG"; return 0; fi
+    { tag_from_redirect; tag_from_api; tag_from_version_file; printf '%s\n' "$FALLBACK_TAG"; } 2>/dev/null \
+        | awk 'NF && !seen[$0]++'
+}
+
+# ── binarka ──
+download_binary() { # → ustawia USED_TAG; 0 przy sukcesie
+    USED_TAG=""
+    cand="$(candidate_tags)"
+    [ -n "$cand" ] || { warn "nie udało się ustalić żadnego wydania Blue Environment"; return 1; }
+    first="$(printf '%s\n' "$cand" | head -n1)"
+    cur="$(installed_version)"
+    if [ "$CMD" = "update" ] && [ "$FORCE" = 0 ] && [ -f "$BIN" ] && [ -n "$cur" ]; then
+        if [ "$cur" = "$(strip_v "$first")" ] || ! ver_gt "$(strip_v "$first")" "$cur"; then
+            say "Blue Environment jest aktualny ($cur; najnowsze wydanie: $first)"
+            USED_TAG="v$cur"
+            return 0
+        fi
+    fi
+    for t in $cand; do
+        url="$GH/$REPO/releases/download/$t/$ASSET"
+        out="$TMP/$ASSET"
+        rm -f "$out"
+        say "pobieram $url"
+        if ! fetch "$url" "$out"; then warn "brak pliku dla wydania $t — próbuję następne źródło"; continue; fi
+        if ! is_elf "$out" || [ "$(size_of "$out")" -lt "$MIN_SIZE" ]; then
+            warn "pobrany plik ($t) nie wygląda na binarkę ELF (rozmiar $(size_of "$out")) — odrzucam"
+            continue
+        fi
+        mkdir -p "$(dirname "$BIN")" || die "nie można utworzyć $(dirname "$BIN")"
+        chmod 0755 "$out"
+        # atomowo: kopia obok i mv (działająca powłoka może mieć binarkę otwartą — mv nie przerywa jej)
+        cp -f "$out" "$BIN.new" && mv -f "$BIN.new" "$BIN" || die "nie można zapisać $BIN"
+        printf '%s\n' "$(strip_v "$t")" > "$VERF"
+        USED_TAG="$t"
+        say "zainstalowano Blue Environment $(strip_v "$t") → /$BIN_REL"
+        return 0
+    done
+    return 1
+}
+
+# ── launcher `blue` ──
+find_lua() {
+    for c in lua lua5.4 lua5.3 lua5.2 lua5.1 luajit; do
+        [ -x "$ROOT/usr/bin/$c" ] && { printf '%s\n' "$ROOT/usr/bin/$c"; return 0; }
+    done
+    return 1
+}
+
+fallback_launcher() { # zapasowy launcher w sh (gdy brak Lua albo launchera z repozytorium)
+    cat <<'EOF'
+#!/bin/sh
+# blue — zapasowy launcher Blue Environment (Zenit Linux). Pełny launcher (Lua) zastępuje ten plik po `zenit-blue-update install`.
+BIN=/usr/share/Blue-Environment/blue-environment
+case "${1:-help}" in
+    start)
+        [ -x "$BIN" ] || { echo "Brak $BIN — uruchom: sudo zenit-blue-update install" >&2; exit 1; }
+        if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+            setsid -f nohup "$BIN" >/dev/null 2>&1 </dev/null
+        else
+            exec "$BIN"
+        fi ;;
+    update) exec zenit-blue-update update ;;
+    refresh) pkill -f '^/usr/share/Blue-Environment/blue-environment( |$)' 2>/dev/null; exec "$0" start ;;
+    *) echo "użycie: blue start | update | refresh"; exit 0 ;;
+esac
+EOF
+}
+
+install_launcher() {
+    dst="$ROOT/usr/local/bin/blue"
+    if [ -e "$dst" ] && [ "$FORCE" = 0 ] && [ "$CMD" != "install" ]; then return 0; fi
+    mkdir -p "$ROOT/usr/local/bin"
+    src="$TMP/blue"
+    got=0
+    for ref in "${USED_TAG:-}" main; do
+        [ -n "$ref" ] || continue
+        if fetch "$RAW/$REPO/$ref/scripts/tools/blue" "$src" && head -n1 "$src" | grep -q '^#!' && grep -q 'Blue' "$src"; then got=1; break; fi
+    done
+    if [ "$got" = 0 ] && [ -r "$SNAPSHOT/blue" ]; then cp -f "$SNAPSHOT/blue" "$src" && got=1 && warn "launcher z migawki ($SNAPSHOT/blue) — brak sieci?"; fi
+    if [ "$got" = 1 ] && head -n1 "$src" | grep -q 'lua'; then
+        lua="$(find_lua)" || lua=""
+        if [ -z "$lua" ]; then
+            warn "launcher Blue wymaga Lua, a w systemie go nie ma — instaluję launcher zapasowy (sh)"
+            got=0
+        elif [ ! -x "$ROOT/usr/bin/lua" ]; then
+            mkdir -p "$ROOT/usr/local/bin" && ln -sfn "${lua#"$ROOT"}" "$ROOT/usr/local/bin/lua"
+        fi
+    fi
+    if [ "$got" = 1 ]; then cp -f "$src" "$dst"; else fallback_launcher > "$dst"; fi
+    chmod 0755 "$dst"
+    say "launcher: /usr/local/bin/blue"
+}
+
+# ── sesja SDDM ──
+install_session() {
+    d="$ROOT/usr/share/wayland-sessions"
+    mkdir -p "$d"
+    # TryExec: bez binarki sesja nie jest w ogóle pokazywana (zamiast czarnego ekranu po zalogowaniu)
+    cat > "$d/blue-environment.desktop" <<'EOF'
+[Desktop Entry]
+Name=Blue Environment
+Comment=Blue Environment na kompozytorze labwc (Zenit Linux)
+Exec=env BLUE_BACKEND=labwc /usr/local/bin/blue start
+TryExec=/usr/share/Blue-Environment/blue-environment
+Type=Application
+DesktopNames=Blue
+EOF
+    chmod 0644 "$d/blue-environment.desktop"
+    # systemowy config.hk: kompozytor = labwc (domyślny hackeros-comp nie istnieje w openSUSE); użytkownik może go nadpisać
+    # własnym ~/.config/Blue-Environment/config.hk
+    c="$ROOT/etc/xdg/Blue-Environment/config.hk"
+    if [ ! -e "$c" ] || [ "$FORCE" = 1 ]; then
+        mkdir -p "$(dirname "$c")"
+        cat > "$c" <<'EOF'
+! Blue Environment — konfiguracja systemowa Zenit Linux (zenit-blue-update)
+! Format: HackerOS Configuration Format (.hk), '!' zaczyna komentarz.
+! Własne ustawienia: ~/.config/Blue-Environment/config.hk (ma pierwszeństwo przed tym plikiem).
+!
+! Zenit Linux uruchamia Blue Environment na labwc (HackerOS-Comp nie jest wymagany).
+
+[backend]
+-> compositor => labwc
+-> labwc_binary => labwc
+-> generate_labwc_config => true
+EOF
+        chmod 0644 "$c"
+    fi
+    say "sesja: /usr/share/wayland-sessions/blue-environment.desktop (+ /etc/xdg/Blue-Environment/config.hk)"
+}
+
+# ── konfiguracja labwc ──
+detect_layout() { # układ klawiatury z konfiguracji systemu (Calamares keyboard) albo us
+    if [ -n "${ZENIT_BLUE_XKB:-}" ]; then printf '%s' "$ZENIT_BLUE_XKB"; return; fi
+    l="$(sed -n 's/.*XkbLayout"[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT"/etc/X11/xorg.conf.d/*keyboard*.conf 2>/dev/null | head -n1)"
+    [ -n "$l" ] || l="$(sed -n 's/^XKBLAYOUT=\(.*\)$/\1/p' "$ROOT/etc/vconsole.conf" "$ROOT/etc/default/keyboard" 2>/dev/null | tr -d '"' | head -n1)"
+    [ -n "$l" ] || l="$(sed -n 's/^KEYMAP=\(.*\)$/\1/p' "$ROOT/etc/vconsole.conf" 2>/dev/null | tr -d '"' | head -n1)"
+    l="${l%%,*}"; l="${l%%-*}"
+    case "$l" in ''|*[!a-z]*) l=us ;; esac
+    printf '%s' "$l"
+}
+
+get_labwc_file() { # NAZWA → plik w $TMP (z repozytorium, a gdy się nie da — z migawki); 0 przy sukcesie
+    n="$1"; out="$TMP/labwc.$n"
+    for ref in "${USED_TAG:-}" main; do
+        [ -n "$ref" ] || continue
+        if fetch "$RAW/$REPO/$ref/src-tauri/resources/labwc/$n" "$out" && [ -s "$out" ]; then return 0; fi
+    done
+    if [ -r "$SNAPSHOT/labwc/$n" ]; then cp -f "$SNAPSHOT/labwc/$n" "$out" && warn "$n z migawki ($SNAPSHOT/labwc) — brak sieci?" && return 0; fi
+    return 1
+}
+
+render() { # PLIK — podstawia @…@ (tak jak labwc_config::render w Blue Environment)
+    sed -e "s|@CTL@|/$BIN_REL|g" -e "s|@MARGIN_TOP@|48|g" -e "s|@MARGIN_BOTTOM@|0|g" -e "s|@XKB_LAYOUT@|$LAYOUT|g" "$1"
+}
+
+# autostart tworzony wcześniej przez wallpaper-setup ma tylko blok zenit-wallpaper — zachowaj go po zainstalowaniu autostartu Blue
+only_wallpaper_block() {
+    [ -f "$1" ] || return 1
+    rest="$(awk '/^# >>> zenit-wallpaper/{s=1;next} /^# <<< zenit-wallpaper/{s=0;next} !s && NF && $0 !~ /^[[:space:]]*#/{print}' "$1")"
+    [ -z "$rest" ]
+}
+wallpaper_block() { awk '/^# >>> zenit-wallpaper/{s=1} s{print} /^# <<< zenit-wallpaper/{s=0}' "$1"; }
+
+put_file() { # NAZWA PLIK_RENDEROWANY TRYB CEL
+    n="$1"; src="$2"; mode="$3"; dst="$4"
+    mkdir -p "$(dirname "$dst")"
+    if [ -e "$dst" ]; then
+        if [ "$n" = autostart ] && only_wallpaper_block "$dst"; then
+            blk="$(wallpaper_block "$dst")"
+            cp -f "$src" "$dst"
+            [ -n "$blk" ] && printf '\n%s\n' "$blk" >> "$dst"
+            chmod "$mode" "$dst"; return 0
+        fi
+        if [ "$FORCE" = 1 ]; then
+            cp -f "$dst" "$dst.zenit-bak"
+        else
+            say "zostawiam istniejący $dst (--force nadpisze, kopia: *.zenit-bak)"
+            return 0
+        fi
+    fi
+    cp -f "$src" "$dst" && chmod "$mode" "$dst"
+}
+
+install_config() {
+    LAYOUT="$(detect_layout)"
+    ok=1
+    for n in rc.xml menu.xml environment autostart themerc; do
+        if ! get_labwc_file "$n"; then warn "brak $n (ani w repozytorium, ani w migawce)"; ok=0; continue; fi
+        render "$TMP/labwc.$n" > "$TMP/r.$n"
+        # Blue rozpoznaje „swoją” systemową konfigurację po napisie Blue Environment/Blue-Environment w pliku
+        if [ "$n" = rc.xml ] && ! grep -q 'Blue[ -]Environment' "$TMP/r.$n"; then
+            sed '1a <!-- Blue Environment (Zenit Linux) -->' "$TMP/r.$n" > "$TMP/r2.$n" && mv -f "$TMP/r2.$n" "$TMP/r.$n"
+        fi
+        case "$n" in
+            themerc)
+                for sub in labwc openbox-3; do   # labwc >= 0.8 czyta labwc/, 0.7.x tylko openbox-3/
+                    put_file "$n" "$TMP/r.$n" 0644 "$ROOT/usr/share/themes/Blue-Environment/$sub/themerc"
+                done ;;
+            autostart) put_file "$n" "$TMP/r.$n" 0755 "$ROOT$CFGDIR/$n" ;;
+            *) put_file "$n" "$TMP/r.$n" 0644 "$ROOT$CFGDIR/$n" ;;
+        esac
+    done
+    [ "$ok" = 1 ] && say "konfiguracja labwc: $CFGDIR (układ klawiatury: $LAYOUT)"
+    [ "$ok" = 1 ]
+}
+
+# ── polecenia ──
+rc=0
+case "$CMD" in
+    status)
+        cur="$(installed_version)"
+        say "zainstalowana: ${cur:-brak}"
+        say "najnowsze wydanie: $(candidate_tags | head -n1)"
+        say "sesja: $([ -f "$ROOT/usr/share/wayland-sessions/blue-environment.desktop" ] && echo jest || echo brak)"
+        ;;
+    install|update)
+        USED_TAG=""
+        if [ "$DO_BIN" = 1 ]; then
+            download_binary || { warn "nie udało się pobrać binarki Blue Environment"; rc=1; }
+        fi
+        if [ "$CMD" = install ]; then
+            install_launcher
+            [ "$DO_CFG" = 0 ] || install_config || rc=1
+            # sesja tylko gdy jest binarka (albo --no-binary): TryExec i tak ukrywa ją bez pliku
+            [ "$DO_SES" = 0 ] || install_session
+        fi
+        ;;
+    config)
+        USED_TAG=""
+        [ "$DO_CFG" = 0 ] || install_config || rc=1
+        ;;
+esac
+cleanup
+exit "$rc"
