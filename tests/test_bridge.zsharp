@@ -5,7 +5,8 @@
 #   ZZC=/ścieżka/zzc ZS_HOME=/ścieżka/Z-Sharp python3 tests/test_bridge.py    # dodatkowo test zenit-atomic-setup
 #
 # Podstawia atrapę `chroot` (zapisuje wywołania) i sprawdza logikę instalacji środowisk.
-import importlib.util, json, os, shutil, stat, subprocess, sys, tempfile, unittest
+import importlib.util
+import io, json, os, shutil, stat, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOD = os.path.join(ROOT, "dist/etc/calamares/modules/zenitdesktopjob")
@@ -16,6 +17,10 @@ def load_bridge(path):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+# skrócone czasy zenit-wallpaper (czekanie na plasmashell, ponowienia) — w testach nie ma na co czekać
+FAST = {"ZENIT_WP_PLASMA_WAIT": "1", "ZENIT_WP_SETTLE": "0", "ZENIT_WP_TRIES": "2", "ZENIT_WP_POLL": "0", "ZENIT_WP_PAUSE": "0"}
 
 
 class ModuleFiles(unittest.TestCase):
@@ -143,7 +148,7 @@ class BridgeRun(unittest.TestCase):
         self.assertIn("środowisk", err[0].lower() + err[1].lower())
 
     def test_placeholder_skipped(self):
-        err = self.bridge.execute(self.root, "blue")
+        err = self.bridge.execute(self.root, "zenit-plasma")        # placeholder: przyszła konfiguracja Plasmy Zenit
         self.assertIsNotNone(err)
 
     def test_no_root(self):
@@ -340,6 +345,7 @@ class WallpaperModule(unittest.TestCase):
 
     def run_user(self, home, desktop, extra_env=None):
         env = {"PATH": os.path.join(home, "bin") + ":/usr/bin:/bin", "HOME": home, "XDG_CONFIG_HOME": home + "/cfg",
+               "XDG_CACHE_HOME": home + "/cache",
                "XDG_RUNTIME_DIR": home, "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": desktop,
                "ZENIT_WALLPAPER_CONF": home + "/w.conf"}
         env.update(extra_env or {})
@@ -362,6 +368,45 @@ class WallpaperModule(unittest.TestCase):
         except OSError:
             return ""
 
+    def plasma_stub(self, h, writes=True):
+        """plasma-apply-wallpaperimage + pgrep; writes=True: stub zapisuje wpis do appletsrc jak prawdziwa Plasma."""
+        body = '#!/bin/sh\necho "plasma-apply-wallpaperimage $@" >> %s/calls\n' % h
+        if writes:
+            body += 'mkdir -p "$XDG_CONFIG_HOME"\necho "Image=file://$1" >> "$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"\n'
+        open(h + "/bin/plasma-apply-wallpaperimage", "w").write(body + "exit 0\n")
+        open(h + "/bin/pgrep", "w").write("#!/bin/sh\nexit 0\n")
+        for t in ("plasma-apply-wallpaperimage", "pgrep"):
+            os.chmod(h + "/bin/" + t, 0o755)
+
+    def test_plasma_marker_only_after_verified_write(self):
+        """Regresja: znacznik „zrobione” nie może powstać, gdy Plasma nie zapisała tapety (wtedy zostawała tapeta openSUSE)."""
+        h = self.mkhome([])
+        self.plasma_stub(h, writes=False)                       # kod 0, ale brak wpisu w appletsrc
+        for n in (1, 2):
+            self.assertEqual(self.run_user(h, "KDE", FAST).returncode, 0)
+            self.assertFalse(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"), "próba %d" % n)
+        self.run_user(h, "KDE", FAST)                           # 3. nieudane logowanie → koniec prób (nie nadpisujemy wyboru użytkownika)
+        self.assertTrue(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"))
+        log = open(h + "/cache/zenit/wallpaper.log").read()
+        self.assertIn("nie udało się zweryfikować", log)
+
+    def test_plasma_verified_write_sets_marker_and_logs(self):
+        h = self.mkhome([])
+        self.plasma_stub(h, writes=True)
+        self.run_user(h, "KDE", FAST)
+        self.assertTrue(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"))
+        self.assertIn("tapeta zapisana", open(h + "/cache/zenit/wallpaper.log").read())
+
+    def test_blue_environment_is_skipped(self):
+        """Blue Environment (labwc:Blue) ma własną tapetę — zenit-wallpaper nie rusza niczego (ani swaybg)."""
+        h = self.mkhome(["swaybg"])
+        for de in ("labwc:Blue", "Blue"):
+            self.run_user(h, de, dict(FAST, WAYLAND_DISPLAY=""))
+        self.assertEqual(self.calls(h), "")
+        self.assertFalse(os.path.isdir(h + "/cfg/zenit"))
+        self.run_user(h, "labwc:wlroots", dict(FAST, BLUE_NATIVE_BACKEND="labwc"))
+        self.assertEqual(self.calls(h), "")
+
     def test_user_script_per_desktop(self):
         cases = {"KDE": "plasma-apply-wallpaperimage", "GNOME": "gsettings", "Budgie:GNOME": "gsettings",
                  "X-Cinnamon": "gsettings", "MATE": "gsettings", "LXQt": "pcmanfm-qt", "LXDE": "pcmanfm",
@@ -369,7 +414,9 @@ class WallpaperModule(unittest.TestCase):
                  "JWM": "feh", "Qtile": "feh", "Enlightenment": "feh"}
         for de, tool in cases.items():
             h = self.mkhome([tool])
-            self.assertEqual(self.run_user(h, de).returncode, 0, de)
+            if de == "KDE":
+                self.plasma_stub(h)
+            self.assertEqual(self.run_user(h, de, FAST).returncode, 0, de)
             self.assertIn("Wallpaper6.png", self.calls(h), de)
             self.assertTrue(any(f.startswith("wallpaper-applied-") for f in os.listdir(h + "/cfg/zenit")), de)
 
@@ -519,7 +566,7 @@ class AppsAndServices(unittest.TestCase):
 
     def test_catalogue_has_all_requested_apps_and_no_firefox(self):
         ids = [a["id"] for a in self.data["apps"]]
-        self.assertEqual(ids, ["browser", "terminal", "editor", "monitor", "images", "video", "music", "files", "office", "archives"])
+        self.assertEqual(ids, ["browser", "terminal", "editor", "monitor", "images", "video", "music", "files", "office", "archives", "store"])
         self.assertNotIn("firefox", self.data["base_packages"])
         self.assertIn("MozillaFirefox", self.data["lock_packages"])
         pk = {a["id"]: a["packages"] for a in self.data["apps"]}
@@ -603,6 +650,481 @@ class AppsAndServices(unittest.TestCase):
         self.assertIn("zenitctl enable NetworkManager.service", c); self.assertNotIn("systemctl enable", c)
         os.environ["FAKE_RC"] = "1"
         self.assertEqual(br.enable_base_services(self.root), br.BASE_SERVICES)
+
+def load_module(name):
+    path = os.path.join(ROOT, "dist/etc/calamares/modules", name)
+    spec = importlib.util.spec_from_file_location("zenit_" + name, os.path.join(path, "main.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class NewFeatures(unittest.TestCase):
+    """Discover, Flatpak/Snap, fish, bash, logowanie, Blue Environment, nowy placeholder Plasmy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="znew-")
+        os.makedirs(os.path.join(cls.tmp, "bin"))
+        cls.log = os.path.join(cls.tmp, "chroot.log")
+        # atrapa chroot: rpm -q → FAKE_RPM_Q (0), rpm -e --test → FAKE_RPM_TEST (1 = odmowa), reszta → FAKE_RC (0);
+        # FAKE_BLUE_BIN=1: „zenit-blue-update install” tworzy binarkę
+        fake = os.path.join(cls.tmp, "bin", "chroot")
+        open(fake, "w").write("""#!/bin/sh
+echo "$@" >> %s
+R="$1"; shift
+ST="$(dirname "$0")/../state"; mkdir -p "$ST"
+# FAKE_STATEFUL=1: „zypper install X” oznacza X jako zainstalowany, a rpm -q X to sprawdza (realistyczny przebieg)
+if [ -n "${FAKE_STATEFUL:-}" ]; then
+    case "$1 $4" in "zypper install"|"zypper --no-recommends") ;; esac
+    if [ "$1" = zypper ]; then for a; do last="$a"; done; case "$*" in *" install "*) [ "${FAKE_RC:-0}" = 0 ] && : > "$ST/inst-$last";; esac; fi
+    if [ "$1 $2" = "rpm -q" ]; then [ -e "$ST/inst-$3" ]; exit $?; fi
+fi
+case "$1 $2" in "rpm -qf") echo "${FAKE_QF:-dash-0.5.12-1}"; exit 0;; esac
+case "$1 $2 $3" in "rpm -e --test") exit ${FAKE_RPM_TEST:-1};; esac
+case "$1 $2" in "rpm -q") exit ${FAKE_RPM_Q:-0};; esac
+case "$1 $2" in "/usr/bin/zenit-blue-update install")
+    if [ -n "${FAKE_BLUE_BIN:-}" ]; then mkdir -p "$R/usr/share/Blue-Environment"; : > "$R/usr/share/Blue-Environment/blue-environment"; fi;; esac
+exit ${FAKE_RC:-0}
+""" % cls.log)
+        os.chmod(fake, 0o755)
+        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
+        cls.cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        open(self.log, "w").close()
+        for k in ("FAKE_RPM_Q", "FAKE_RPM_TEST", "FAKE_RC", "FAKE_BLUE_BIN", "FAKE_STATEFUL", "FAKE_QF"):
+            os.environ.pop(k, None)
+        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+        self.root = tempfile.mkdtemp(dir=self.tmp)
+
+    def calls(self):
+        return open(self.log).read()
+
+    def desktops(self, *ids):
+        os.makedirs(self.root + "/etc/zenit", exist_ok=True)
+        open(self.root + "/etc/zenit/desktops", "w").write("# wybór\n" + "\n".join(ids) + "\n")
+
+    # ── katalog ──
+    def test_blue_is_real_and_zenit_plasma_is_placeholder(self):
+        d = {x["id"]: x for x in self.cat["desktops"]}
+        self.assertFalse(d["blue"].get("placeholder"))
+        self.assertEqual(d["blue"]["session"], "blue-environment.desktop")
+        self.assertIn("labwc", d["blue"]["packages"])
+        self.assertEqual(d["blue"].get("postinstall"), "zenitblue")
+        self.assertTrue(d["zenit-plasma"]["placeholder"])
+        self.assertEqual(d["zenit-plasma"]["packages"], [])
+        chooser = open(os.path.join(ROOT, "dist/etc/calamares/modules/packagechooser_zenitdesktop.conf"), encoding="utf-8").read()
+        self.assertIn('"id": "blue"', chooser)
+        self.assertNotIn("zenit-plasma", chooser)                 # placeholder nie trafia do ekranu wyboru
+
+    def test_discover_is_default_store(self):
+        store = {a["id"]: a for a in self.cat["apps"]}["store"]
+        self.assertEqual(store["role"], "Sklep z oprogramowaniem")
+        self.assertIn("discover6", store["packages"])
+        self.assertEqual(store["desktop"], ["org.kde.discover.desktop"])
+        self.assertIn("x-scheme-handler/appstream", store["mimes"])
+        apps = load_module("zenitapps")
+        os.makedirs(self.root + "/usr/share/applications")
+        open(self.root + "/usr/share/applications/org.kde.discover.desktop", "w").close()
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
+        self.assertIsNone(apps.execute(self.root, os.path.join(MOD, "desktops.json")))
+        self.assertIn("x-scheme-handler/appstream=org.kde.discover.desktop", open(self.root + "/etc/xdg/mimeapps.list").read())
+        self.assertIn("store = rpm:", open(self.root + "/etc/zenit/apps").read())
+
+    def test_fish_and_fastfetch_in_base_packages(self):
+        self.assertIn("fish", self.cat["base_packages"]); self.assertIn("fastfetch", self.cat["base_packages"])
+        users = open(os.path.join(ROOT, "dist/etc/calamares/modules/users.conf"), encoding="utf-8").read()
+        self.assertRegex(users, r"(?m)^userShell:\s+/usr/bin/fish")
+
+    # ── logowanie ──
+    def test_login_chooser_after_users_and_default_is_password(self):
+        cal = os.path.join(ROOT, "dist/etc/calamares")
+        text = open(os.path.join(cal, "modules/packagechooser_zenitlogin.conf"), encoding="utf-8").read()
+        conf = json.loads(text[text.index("{"):])
+        self.assertEqual(conf["mode"], "required"); self.assertEqual(conf["default"], "password")
+        self.assertEqual([i["id"] for i in conf["items"]], ["password", "autologin"])
+        settings = open(os.path.join(cal, "settings.conf"), encoding="utf-8").read()
+        self.assertIn("config:   packagechooser_zenitlogin.conf", settings)
+        show = settings[settings.index("sequence:"):settings.index("- exec:")]
+        self.assertLess(show.index("- users"), show.index("packagechooser@zenitlogin"))
+        self.assertLess(show.index("packagechooser@zenitlogin"), show.index("packagechooser@zenitdesktop"))
+        css = open(os.path.join(cal, "branding/zenit/stylesheet.qss"), encoding="utf-8").read()
+        self.assertIn("checkBoxDoAutoLogin", css)
+
+    def test_choose_user_merges_checkbox_and_chooser(self):
+        al = load_module("zenitautologin")
+        self.assertEqual(al.choose_user("", "password", "ala"), "")
+        self.assertEqual(al.choose_user("", "", "ala"), "")
+        self.assertEqual(al.choose_user("", "autologin", "ala"), "ala")           # tylko ekran „Logowanie”
+        self.assertEqual(al.choose_user("ala", "password", "ala"), "ala")         # tylko pole na ekranie użytkownika
+        self.assertEqual(al.choose_user("", "autologin", ""), "")
+
+    # ── Flatpak i Snap ──
+    def test_flatpak_and_snap_installed_when_missing(self):
+        apps = load_module("zenitapps")
+        os.makedirs(self.root + "/etc"); open(self.root + "/etc/os-release", "w").write('ID="opensuse-tumbleweed"\n')
+        os.environ["FAKE_STATEFUL"] = "1"                                 # nic nie jest zainstalowane, zypper install instaluje
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
+        res = apps.ensure_package_managers(self.root)
+        c = self.calls()
+        self.assertIn("install --no-recommends --auto-agree-with-licenses snapd", c)
+        self.assertNotIn("addrepo", c)                                    # snapd był w repozytoriach bazy — repo snappy zbędne
+        self.assertIn("enable snapd.socket", c)
+        self.assertEqual(os.readlink(self.root + "/snap"), "/var/lib/snapd/snap")
+        self.assertEqual(res["snap"], "rpm:snapd")
+        self.assertEqual(res["flatpak"], "rpm:flatpak")
+
+    def test_snap_falls_back_to_snappy_repo(self):
+        apps = load_module("zenitapps")
+        os.makedirs(self.root + "/etc"); open(self.root + "/etc/os-release", "w").write('ID="opensuse-tumbleweed"\n')
+        os.environ["FAKE_RPM_Q"] = "1"                                    # snapd nie da się zainstalować z repozytoriów bazy
+        res = apps.ensure_package_managers(self.root)
+        c = self.calls()
+        self.assertIn("addrepo --refresh --check https://download.opensuse.org/repositories/system:/snappy/openSUSE_Tumbleweed snappy", c)
+        self.assertEqual(res["snap"], "brak")                             # nadal brak → ostrzeżenie, ale bez wyjątku
+        self.assertNotIn("snapd.socket", c)
+
+    def test_flatpak_and_snap_untouched_when_present(self):
+        apps = load_module("zenitapps")
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
+        os.environ["FAKE_RPM_Q"] = "0"                                    # wszystko już jest
+        res = apps.ensure_package_managers(self.root)
+        c = self.calls()
+        self.assertNotIn("addrepo", c); self.assertNotIn(" install ", c)
+        self.assertEqual(res["snap"], "rpm:snapd")
+
+    def test_snap_repo_per_base(self):
+        apps = load_module("zenitapps")
+        for osid, ver, want in (("opensuse-tumbleweed", "20260101", "openSUSE_Tumbleweed"), ("opensuse-slowroll", "20260101", "openSUSE_Slowroll"),
+                                ("opensuse-leap", "15.6", "openSUSE_Leap_15.6")):
+            r = tempfile.mkdtemp(dir=self.tmp); os.makedirs(r + "/etc")
+            open(r + "/etc/os-release", "w").write('ID="%s"\nVERSION_ID="%s"\n' % (osid, ver))
+            self.assertTrue(apps.snap_repo_url(r).endswith(want), osid)
+        self.assertIsNone(apps.snap_repo_url(self.root))
+
+    # ── fish i bash ──
+    def test_shell_sets_fish_for_root_and_user(self):
+        sh = load_module("zenitshell")
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").write("#!/bin/sh\n"); os.chmod(self.root + "/usr/bin/fish", 0o755)
+        os.makedirs(self.root + "/etc"); open(self.root + "/etc/shells", "w").write("/bin/sh\n/bin/bash\n")
+        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/usr/bin/fish\n")
+        self.assertIsNone(sh.execute(self.root, "ala"))
+        c = self.calls()
+        self.assertIn("usermod -s /usr/bin/fish root", c); self.assertIn("usermod -s /usr/bin/fish ala", c)
+        shells = open(self.root + "/etc/shells").read().splitlines()
+        self.assertIn("/usr/bin/fish", shells); self.assertEqual(shells.count("/bin/bash"), 1)
+
+    def test_shell_without_fish_falls_back_to_bash(self):
+        sh = load_module("zenitshell")
+        os.makedirs(self.root + "/etc")
+        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/usr/bin/fish\n")
+        os.environ["FAKE_RC"] = "1"                                       # zypper nie zainstaluje fisha
+        os.environ["FAKE_RPM_Q"] = "1"
+        self.assertIsNone(sh.execute(self.root, "ala"))
+        self.assertIn("usermod -s /bin/bash ala", self.calls())           # konto z nieistniejącą powłoką nie zalogowałoby się
+        self.assertNotIn("usermod -s /usr/bin/fish", self.calls())
+
+    def test_nobash_never_forces_removal(self):
+        nb = load_module("zenitnobash")
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
+        os.environ["FAKE_RPM_TEST"] = "1"                                 # rpm odmawia: coś wymaga basha
+        self.assertIsNone(nb.execute(self.root))
+        c = self.calls()
+        self.assertIn("rpm -e --test bash", c)
+        self.assertNotIn("rpm -e bash", c); self.assertNotIn("--nodeps", c); self.assertNotIn("zypper", c)
+        self.assertIn("zostaje", open(self.root + "/etc/zenit/shell-status").read())
+
+    def test_nobash_removes_only_when_rpm_agrees(self):
+        nb = load_module("zenitnobash")
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
+        os.environ["FAKE_RPM_TEST"] = "0"
+        self.assertIsNone(nb.execute(self.root))
+        self.assertIn("rpm -e bash", self.calls())
+        self.assertNotIn("--nodeps", self.calls())
+        self.assertIn("USUNIĘTY", open(self.root + "/etc/zenit/shell-status").read())
+
+    def test_nobash_keeps_bash_when_bin_sh_belongs_to_bash(self):
+        """Realny stan openSUSE: /bin/sh jest częścią pakietu bash — nawet gdy rpm by pozwolił, nie usuwamy (system by nie wstał)."""
+        nb = load_module("zenitnobash")
+        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
+        os.environ["FAKE_RPM_TEST"] = "0"; os.environ["FAKE_QF"] = "bash-5.2.37-1.1.x86_64"
+        self.assertIsNone(nb.execute(self.root))
+        self.assertNotIn("rpm -e bash", self.calls()); self.assertNotIn("rpm -e --test", self.calls())
+        self.assertIn("/bin/sh należy do pakietu bash", open(self.root + "/etc/zenit/shell-status").read())
+
+    def test_zenit_repo_hook_and_list_are_consistent(self):
+        z = os.path.join(os.path.dirname(ROOT), "Zenit-main")
+        if not os.path.isdir(z):
+            self.skipTest("brak repozytorium Zenit obok Installera")
+        lst = open(os.path.join(z, "packages/zlb.list"), encoding="utf-8").read()
+        self.assertRegex(lst, r"(?m)^fish fastfetch$")
+        hook = open(os.path.join(z, "hooks/pre-image/80-nobash.host"), encoding="utf-8").read()
+        self.assertNotIn("--nodeps", hook.replace("BEZ --nodeps", "").replace("nigdy", ""))
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(z, "hooks/pre-image/80-nobash.host")]).returncode, 0)
+
+    def test_nobash_keeps_bash_without_fish(self):
+        nb = load_module("zenitnobash")
+        os.environ["FAKE_RPM_TEST"] = "0"
+        self.assertIsNone(nb.execute(self.root))
+        self.assertNotIn("rpm -e", self.calls().replace("rpm -q", ""))
+
+    def test_new_modules_in_sequence_in_right_order(self):
+        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
+        seq = settings[settings.index("- exec:"):] if "- exec:" in settings else settings[settings.index("sequence:"):]
+        idx = lambda n: seq.index("  - " + n)
+        self.assertLess(idx("zenitapps"), idx("zenitblue")); self.assertLess(idx("zenitblue"), idx("zenitwallpaper"))   # autostart Blue przed blokiem tapety
+        self.assertLess(idx("zenitshell"), idx("shellprocess@initramfs") if "  - shellprocess@initramfs" in seq else 10 ** 6)
+        self.assertLess(idx("zenitautologin"), idx("zenitnobash")); self.assertLess(idx("zenitnobash"), idx("umount"))   # bash na samym końcu
+        self.assertLess(idx("zenitbootloader"), idx("zenitnobash"))
+
+    # ── Blue: moduł Calamares ──
+    def test_blue_module_skips_when_not_chosen(self):
+        bl = load_module("zenitblue")
+        self.desktops("plasma")
+        self.assertIsNone(bl.execute(self.root))
+        self.assertEqual(self.calls(), "")
+
+    def test_blue_module_installs_and_errors_only_if_default_session_is_unusable(self):
+        bl = load_module("zenitblue")
+        live = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(live + "/usr/bin"); open(live + "/usr/bin/zenit-blue-update", "w").write("#!/bin/sh\n")
+        self.desktops("blue", "plasma")
+        os.environ["FAKE_BLUE_BIN"] = "1"
+        self.assertIsNone(bl.execute(self.root, live_root=live))
+        self.assertIn("/usr/bin/zenit-blue-update install --config-dir /etc/skel/.config/labwc", self.calls())
+        # binarki nie udało się pobrać: Blue domyślne → błąd; Blue dodatkowe → tylko ostrzeżenie
+        r2 = tempfile.mkdtemp(dir=self.tmp); self.root = r2
+        self.desktops("blue", "plasma"); os.environ.pop("FAKE_BLUE_BIN")
+        self.assertIsNotNone(bl.execute(r2, live_root=live))
+        r3 = tempfile.mkdtemp(dir=self.tmp); self.root = r3
+        self.desktops("plasma", "blue")
+        self.assertIsNone(bl.execute(r3, live_root=live))
+
+
+class ShellConfigModule(unittest.TestCase):
+    """zenitshellconfig: fish + fastfetch z repozytorium shell-config (GitHub, zapas: migawka)."""
+    SNAP = os.path.join(ROOT, "dist/usr/share/zenit/shell-config")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="zsc-")
+        self.mod = load_module("zenitshellconfig")
+        self.root = os.path.join(self.tmp, "root")
+        os.makedirs(self.root + "/etc/skel"); os.makedirs(self.root + "/root"); os.makedirs(self.root + "/home/ala")
+        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/usr/bin/fish\nala:x:%d:%d::/home/ala:/usr/bin/fish\n" % (os.getuid(), os.getgid()))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def tarball(self, extra=None, valid=True):
+        import tarfile
+        out = os.path.join(self.tmp, "repo.tar.gz")
+        with tarfile.open(out, "w:gz") as tf:
+            for d in ("fish", "fastfetch"):
+                for dp, _dn, fs in os.walk(os.path.join(self.SNAP, d)):
+                    for n in fs:
+                        p = os.path.join(dp, n)
+                        if not valid and n == "config.fish":
+                            continue
+                        tf.add(p, "shell-config-main/" + os.path.relpath(p, self.SNAP))
+            tf.add(os.path.join(self.SNAP, "LICENSE"), "shell-config-main/LICENSE")          # poza fish/ i fastfetch/ — ignorowane
+            for name, data in (extra or {}).items():
+                ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+        return "file://" + out
+
+    def test_snapshot_is_complete(self):
+        self.assertTrue(self.mod.valid_tree(self.SNAP))
+
+    def test_deploys_to_skel_root_and_user_with_owner(self):
+        self.assertIsNone(self.mod.execute(self.root, "ala", url=self.tarball(), snapshot="/nie/ma"))
+        for base in ("/etc/skel", "/root", "/home/ala"):
+            for f in ("fish/config.fish", "fish/functions/fish_greeting.fish", "fish/conf.d/10-zenit-theme.fish", "fastfetch/config.jsonc", "fastfetch/logo/zenit.ansi"):
+                self.assertTrue(os.path.isfile(self.root + base + "/.config/" + f), base + f)
+        st = os.stat(self.root + "/home/ala/.config/fish/config.fish")
+        self.assertEqual((st.st_uid, st.st_gid), (os.getuid(), os.getgid()))
+        self.assertFalse(os.path.exists(self.root + "/etc/skel/LICENSE"))
+        self.assertFalse(os.path.isdir(self.root + "/tmp/zenit-shell-config.%d" % os.getpid()))   # sprzątanie katalogu roboczego
+
+    def test_falls_back_to_snapshot_without_network(self):
+        live = os.path.join(self.tmp, "live"); os.makedirs(live + "/usr/share/zenit")
+        shutil.copytree(self.SNAP, live + "/usr/share/zenit/shell-config")
+        self.assertIsNone(self.mod.execute(self.root, "ala", url="file:///nie/ma/takiego.tar.gz", live_root=live))
+        self.assertTrue(os.path.isfile(self.root + "/home/ala/.config/fastfetch/config.jsonc"))
+
+    def test_broken_download_is_rejected_and_nothing_fails_without_snapshot(self):
+        self.assertIsNone(self.mod.execute(self.root, "ala", url=self.tarball(valid=False), snapshot="/nie/ma", live_root=self.tmp))
+        self.assertFalse(os.path.exists(self.root + "/home/ala/.config/fish"))
+
+    def test_path_traversal_in_archive_is_ignored(self):
+        url = self.tarball(extra={"shell-config-main/fish/../../evil": b"x", "shell-config-main/fish/conf.d/../../../../evil2": b"x"})
+        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")
+        self.assertFalse(os.path.exists(self.root + "/evil")); self.assertFalse(os.path.exists(os.path.join(self.tmp, "evil2")))
+        self.assertFalse(os.path.exists(self.root + "/home/ala/evil"))
+
+    def test_existing_different_file_is_backed_up_and_identical_skipped(self):
+        cfg = self.root + "/home/ala/.config/fish"
+        os.makedirs(cfg); open(cfg + "/config.fish", "w").write("MOJE\n")
+        url = self.tarball()
+        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")
+        self.assertEqual(open(cfg + "/config.fish").read(), open(self.SNAP + "/fish/config.fish").read())
+        baks = [f for f in os.listdir(cfg) if f.startswith("config.fish.zenit-bak-")]
+        self.assertEqual(len(baks), 1); self.assertEqual(open(cfg + "/" + baks[0]).read(), "MOJE\n")
+        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")                 # ponowne uruchomienie niczego nie psuje
+        self.assertEqual(len([f for f in os.listdir(cfg) if f.startswith("config.fish.zenit-bak-")]), 1)
+
+    def test_module_order_after_zenitshell(self):
+        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
+        seq = settings[settings.index("- exec:"):] if "- exec:" in settings else settings
+        self.assertLess(seq.index("  - zenitshell "), seq.index("  - zenitshellconfig"))
+
+
+class BlueUpdateTool(unittest.TestCase):
+    """zenit-blue-update na lokalnym „mirrorze” (file://): bez sieci, ale z prawdziwym curl i POSIX sh."""
+    TOOL = os.path.join(ROOT, "dist/usr/bin/zenit-blue-update")
+    SNAP = os.path.join(ROOT, "dist/usr/share/zenit/blue")
+    REPO = "HackerOS-Linux-System/Blue-Environment"
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("curl") is None:
+            raise unittest.SkipTest("brak curl")
+        cls.tmp = tempfile.mkdtemp(prefix="zblue-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def mirror(self, releases=("v0.9",), version="0.9", raw=True, junk=()):
+        m = tempfile.mkdtemp(dir=self.tmp)
+        for t in releases:
+            d = "%s/gh/%s/releases/download/%s" % (m, self.REPO, t)
+            os.makedirs(d)
+            open(d + "/blue-environment", "wb").write(b"\x7fELF" + os.urandom(8) + b"\0" * 1100000)
+        for t in junk:                                          # strona HTML zamiast binarki
+            d = "%s/gh/%s/releases/download/%s" % (m, self.REPO, t)
+            os.makedirs(d); open(d + "/blue-environment", "wb").write(b"<html>" + b"x" * 1200000)
+        if raw:
+            base = "%s/raw/%s/main" % (m, self.REPO)
+            os.makedirs(base + "/config"); open(base + "/config/version.hacker", "w").write("[\n  %s\n]\n" % version)
+            os.makedirs(base + "/src-tauri/resources/labwc")
+            for f in os.listdir(self.SNAP + "/labwc"):
+                shutil.copy(self.SNAP + "/labwc/" + f, base + "/src-tauri/resources/labwc/" + f)
+            os.makedirs(base + "/scripts/tools"); shutil.copy(self.SNAP + "/blue", base + "/scripts/tools/blue")
+        return m
+
+    def fakeroot(self):
+        r = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(r + "/etc/X11/xorg.conf.d")
+        open(r + "/etc/X11/xorg.conf.d/00-keyboard.conf", "w").write('Section "InputClass"\n  Option "XkbLayout" "pl"\nEndSection\n')
+        return r
+
+    def run_tool(self, m, r, *args, **env):
+        e = dict(os.environ, ZENIT_BLUE_GITHUB="file://%s/gh" % m, ZENIT_BLUE_RAW="file://%s/raw" % m, ZENIT_BLUE_API="file://%s/api" % m,
+                 ZENIT_BLUE_SNAPSHOT=self.SNAP, ZENIT_BLUE_FALLBACK_TAG="v0.8")
+        e.update(env)
+        return subprocess.run(["sh", self.TOOL] + list(args) + ["--root", r], env=e, capture_output=True, text=True)
+
+    def version(self, r):
+        return open(r + "/usr/share/Blue-Environment/.version").read().strip()
+
+    def test_install_takes_newest_available_and_writes_everything(self):
+        m, r = self.mirror(("v0.9", "v0.8")), self.fakeroot()
+        p = self.run_tool(m, r, "install")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertEqual(self.version(r), "0.9")
+        self.assertEqual(open(r + "/usr/share/Blue-Environment/blue-environment", "rb").read(4), b"\x7fELF")
+        self.assertTrue(os.access(r + "/usr/share/Blue-Environment/blue-environment", os.X_OK))
+        rc = open(r + "/etc/xdg/labwc/rc.xml").read()
+        self.assertIn("/usr/share/Blue-Environment/blue-environment --ctl", rc)
+        self.assertNotIn("@CTL@", rc); self.assertNotIn("@MARGIN_TOP@", rc)
+        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/xdg/labwc/environment").read())
+        for f in ("/etc/xdg/labwc/menu.xml", "/etc/xdg/labwc/autostart", "/usr/share/themes/Blue-Environment/labwc/themerc",
+                  "/usr/share/themes/Blue-Environment/openbox-3/themerc", "/usr/local/bin/blue", "/etc/xdg/Blue-Environment/config.hk"):
+            self.assertTrue(os.path.isfile(r + f), f)
+        self.assertTrue(os.access(r + "/etc/xdg/labwc/autostart", os.X_OK))
+        self.assertIn("compositor => labwc", open(r + "/etc/xdg/Blue-Environment/config.hk").read())
+        ses = open(r + "/usr/share/wayland-sessions/blue-environment.desktop").read()
+        self.assertIn("Exec=env BLUE_BACKEND=labwc /usr/local/bin/blue start", ses); self.assertIn("TryExec=/usr/share/Blue-Environment/blue-environment", ses)
+        import xml.dom.minidom
+        for f in ("rc.xml", "menu.xml"):
+            xml.dom.minidom.parse(r + "/etc/xdg/labwc/" + f)
+
+    def test_falls_back_to_newest_published_release_when_version_file_runs_ahead(self):
+        """Stan realny: config/version.hacker mówi 0.9, ale opublikowane jest tylko wydanie v0.8."""
+        m, r = self.mirror(("v0.8",), version="0.9"), self.fakeroot()
+        p = self.run_tool(m, r, "install")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertEqual(self.version(r), "0.8")
+
+    def test_new_release_is_picked_up_automatically(self):
+        m, r = self.mirror(("v0.8", "v0.10"), version="0.10"), self.fakeroot()
+        self.assertEqual(self.run_tool(m, r, "install", "--version", "v0.8").returncode, 0)
+        self.assertEqual(self.version(r), "0.8")
+        p = self.run_tool(m, r, "update")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.version(r), "0.10")                      # sort -V: 0.10 > 0.8
+        p = self.run_tool(m, r, "update")
+        self.assertIn("aktualny", p.stdout)
+
+    def test_update_never_downgrades(self):
+        m, r = self.mirror(("v0.8",), version="0.8"), self.fakeroot()
+        os.makedirs(r + "/usr/share/Blue-Environment"); open(r + "/usr/share/Blue-Environment/.version", "w").write("0.9\n")
+        open(r + "/usr/share/Blue-Environment/blue-environment", "w").write("moja własna, nowsza binarka")
+        p = self.run_tool(m, r, "update")
+        self.assertEqual(p.returncode, 0); self.assertEqual(self.version(r), "0.9")
+        self.assertEqual(open(r + "/usr/share/Blue-Environment/blue-environment").read(), "moja własna, nowsza binarka")
+
+    def test_rejects_non_elf_download(self):
+        m, r = self.mirror((), junk=("v0.9", "v0.8")), self.fakeroot()
+        p = self.run_tool(m, r, "install")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(os.path.exists(r + "/usr/share/Blue-Environment/blue-environment"))
+
+    def test_offline_uses_bundled_snapshot_for_config(self):
+        m, r = self.mirror(("v0.8",), raw=False), self.fakeroot()           # brak raw.githubusercontent → migawka
+        p = self.run_tool(m, r, "install")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/xdg/labwc/environment").read())
+        self.assertIn("migawki", p.stderr)
+
+    def test_keeps_wallpaper_block_in_autostart_and_user_files(self):
+        m, r = self.mirror(("v0.9",)), self.fakeroot()
+        os.makedirs(r + "/etc/xdg/labwc")
+        open(r + "/etc/xdg/labwc/autostart", "w").write("#!/bin/sh\n# >>> zenit-wallpaper (zarządzane automatycznie) >>>\nzenit-wallpaper --wait &\n# <<< zenit-wallpaper <<<\n")
+        open(r + "/etc/xdg/labwc/rc.xml", "w").write("<labwc_config>MOJE</labwc_config>\n")
+        self.assertEqual(self.run_tool(m, r, "install").returncode, 0)
+        auto = open(r + "/etc/xdg/labwc/autostart").read()
+        self.assertIn("swaybg", auto); self.assertEqual(auto.count(">>> zenit-wallpaper"), 1)       # autostart Blue + zachowany blok
+        self.assertEqual(open(r + "/etc/xdg/labwc/rc.xml").read(), "<labwc_config>MOJE</labwc_config>\n")   # cudzych plików nie ruszamy
+        self.assertEqual(self.run_tool(m, r, "config", "--force").returncode, 0)
+        self.assertTrue(os.path.isfile(r + "/etc/xdg/labwc/rc.xml.zenit-bak"))                    # --force: z kopią
+        self.assertIn("Blue", open(r + "/etc/xdg/labwc/rc.xml").read())
+
+    def test_config_dir_option_and_copy_to_user(self):
+        """Instalator: konfiguracja do /etc/skel/.config/labwc, potem kopia do konta; /etc/xdg/labwc (pakiet labwc) nietknięte."""
+        m, r = self.mirror(("v0.9",)), self.fakeroot()
+        os.makedirs(r + "/etc/xdg/labwc"); open(r + "/etc/xdg/labwc/rc.xml", "w").write("STOCK")
+        p = self.run_tool(m, r, "install", "--config-dir", "/etc/skel/.config/labwc")
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertEqual(open(r + "/etc/xdg/labwc/rc.xml").read(), "STOCK")
+        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/skel/.config/labwc/environment").read())
+        bl = load_module("zenitblue")
+        os.makedirs(r + "/home/ala"); open(r + "/etc/passwd", "w").write("ala:x:%d:%d::/home/ala:/usr/bin/fish\n" % (os.getuid(), os.getgid()))
+        self.assertTrue(bl.copy_config_to_user(r, "ala"))
+        self.assertTrue(os.path.isfile(r + "/home/ala/.config/labwc/rc.xml"))
+        self.assertTrue(os.access(r + "/home/ala/.config/labwc/autostart", os.X_OK))
+        self.assertFalse(bl.copy_config_to_user(r, "ala"))                      # drugi raz: nie nadpisuje konfiguracji użytkownika
+        self.assertFalse(bl.copy_config_to_user(r, "nikt"))
+
+    def test_script_is_posix_sh(self):
+        for sh in ("dash", "sh"):
+            if shutil.which(sh):
+                self.assertEqual(subprocess.run([sh, "-n", self.TOOL]).returncode, 0, sh)
+        self.assertTrue(open(self.TOOL).readline().startswith("#!/bin/sh"))
 
 
 if __name__ == "__main__":
