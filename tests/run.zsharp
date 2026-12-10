@@ -1,8 +1,24 @@
-#!/bin/sh
-# Testy Installera: mostek Calamares → Z# (zenitdesktopjob), instalacja GRUB-a (zenitbootloader) oraz zenit-atomic-setup.
-#   ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp tests/run.zsharp
-# (test_bridge.zsharp to plik Pythona — nazwa z repozytorium zachowana; uruchamiamy go przez python3.)
-set -eu
-cd "$(dirname "$0")/.."
-python3 -W ignore tests/test_bridge.zsharp -v
-python3 -W ignore tests/test_bootloader.py -v
+#!/usr/bin/zsi
+# Testy Installera: mostek Calamares → Z# (zenitdesktopjob i pozostałe moduły), instalacja GRUB-a (zenitbootloader),
+# skrypty zenit-* i zenit-atomic-setup.
+#   zsi tests/run.zsharp
+#   ZZC=$(command -v zzc) ZS_HOME=/ścieżka/do/Z-Sharp zsi tests/run.zsharp     # dodatkowo test zenit-atomic-setup
+# Każdy plik test_*.zsharp działa także samodzielnie: zsi tests/test_bridge.zsharp
+# Wymaga: zsi, python3 (moduły Calamares są w Pythonie), sh, curl (zenit-blue-update).
+import Std.Os;
+import Std.Path;
+
+func main() {
+    $dir = Path.dirname(Path.absolute(System.args()[0]));
+    Os.chdir($dir . "/..");
+    $zsi = Os.env("ZSI", "zsi");
+    $fail = 0;
+    foreach (["test_bridge.zsharp", "test_bootloader.zsharp"] as $f) {
+        echo "==> tests/" . $f;
+        $code = Os.exec($zsi, [$dir . "/" . $f]);
+        if ($code !== 0) { $fail = 1; }
+    }
+    return $fail;
+}
+
+exit(main());
