@@ -174,7 +174,8 @@ dodatkowo wyłącza `wicked`) i loguje ostrzeżenie dla każdej, której nie uda
 
 ## Użytkownik, autologin i system plików
 
-* **Autologin:** na ekranie tworzenia użytkownika jest pole „Zaloguj automatycznie bez pytania o hasło” (domyślnie odznaczone; `users.conf` → `doAutologin: true` zaznacza je domyślnie;
+* **Długość hasła:** `users.conf` → `passwordRequirements`: `minLength: 3`, `maxLength: 15` (znaków).
+* **Autologin:** na ekranie tworzenia użytkownika jest pole „Zaloguj automatycznie bez pytania o hasło” (pod „Użyj tego samego hasła dla konta administratora”; widoczne dzięki `users.conf` → `displayAutologin: true` — Calamares domyślnie je ukrywa; domyślnie odznaczone, `doAutologin: true` zaznacza je domyślnie;
   kolor napisu wymusza `QCheckBox#checkBoxDoAutoLogin` w `stylesheet.qss`).
   Wybór realizuje moduł `zenitautologin` (po `zenitlivecleanup`): SDDM → `/etc/sddm.conf.d/zz-zenit-autologin.conf` + `DISPLAYMANAGER_AUTOLOGIN`, GDM → `/etc/gdm/custom.conf`;
   sesja = pierwsze wybrane środowisko, konto dostaje grupy `autologin`/`nopasswdlogin`.
