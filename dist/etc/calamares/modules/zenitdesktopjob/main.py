@@ -137,6 +137,38 @@ def zypper_install_tolerant(root, pkgs):
         zypper_install(root, [p])
 
 
+def spec_exists(root, spec):
+    """Czy nazwa istnieje w repozytoriach (zypper search -x; kod 104 = brak). Przy innym błędzie (np. brak sieci)
+    zakładamy, że istnieje — nie ukrywamy prawdziwego błędu instalacji."""
+    if spec.startswith("pattern:"):
+        kind, name = "pattern", spec[len("pattern:"):]
+    else:
+        kind, name = "package", spec
+    rc = target_call(root, ZYPPER + ["search", "-x", "-t", kind, name])
+    return rc != 104
+
+
+def resolve_specs(root, specs):
+    """Zamienia wpisy katalogu na realne nazwy. Wpis 'a|b|c' = pierwsza istniejąca alternatywa
+    (np. 'pattern:xfce|pattern:xfce_basis'); gdy żadna nie istnieje, wpis jest pomijany (z ostrzeżeniem),
+    zamiast psuć całą transakcję zypper (kod 104)."""
+    out = []
+    for entry in specs or []:
+        alts = [a.strip() for a in str(entry).split("|") if a.strip()]
+        if not alts:
+            continue
+        found = next((a for a in alts if spec_exists(root, a)), None)
+        if found:
+            out.append(found)
+        else:
+            warning("nie znaleziono w repozytoriach: %s — pomijam" % " | ".join(alts))
+    return out
+
+
+def session_present(root, session):
+    return any(os.path.isfile("%s/usr/share/%s/%s" % (root, d, session)) for d in ("wayland-sessions", "xsessions"))
+
+
 def prepare_network(root):
     """DNS wewnątrz chroota (zypper potrzebuje internetu). zlb usuwa /etc/resolv.conf z obrazu, a gdy to dowiązanie
     do nieistniejącego pliku, zwykłe open() zapisałoby w złe miejsce albo się nie udało — dlatego najpierw kasujemy cel."""
@@ -379,18 +411,30 @@ def execute(root, desktops, set_progress=lambda p: None):
     n = len(chosen)
     for i, d in enumerate(chosen):
         debug("Instaluję środowisko: %s" % d.get("name", d["id"]))
-        pkgs = d.get("packages", [])
         rec = bool(d.get("recommends", False))
-        rc = zypper_install(root, pkgs, rec)
+        pkgs = resolve_specs(root, d.get("packages", []))
+        rc = zypper_install(root, pkgs, rec) if pkgs else 104
         if rc not in ZYPPER_OK and len(pkgs) > 1:
             # bez --ignore-unknown (starszy zypper go nie zna) jedna nieznana nazwa psuje całą transakcję → po jednym pakiecie
             results = [zypper_install(root, [p], rec) for p in pkgs]
             if any(r in ZYPPER_OK for r in results):
                 rc = 0
+        if rc not in ZYPPER_OK and d.get("fallback"):
+            # główna lista (np. pattern) nie istnieje/nie zadziałała → jawna lista pakietów środowiska
+            warning("%s: główna lista pakietów zawiodła (kod %d) — próbuję listy zapasowej" % (d.get("name", d["id"]), rc))
+            fb = resolve_specs(root, d["fallback"])
+            rc = zypper_install(root, fb, rec) if fb else 104
+            if rc not in ZYPPER_OK and len(fb) > 1:
+                results = [zypper_install(root, [p], rec) for p in fb]
+                if any(r in ZYPPER_OK for r in results):
+                    rc = 0
         if rc not in ZYPPER_OK and i == 0:
             return (_t("Błąd instalacji środowiska %s") % d.get("name", d["id"]),
                     _t("zypper zakończył się kodem %d. Sprawdź połączenie z internetem i repozytoria.\n\n%s")
                     % (rc, tail_text()))
+        if rc in ZYPPER_OK and d.get("session") and not session_present(root, d["session"]):
+            warning("%s: po instalacji brak pliku sesji %s w /usr/share/{wayland-sessions,xsessions}"
+                    % (d.get("name", d["id"]), d["session"]))
         set_progress(0.12 + 0.78 * (i + 1) / n)
 
     dm = chosen[0].get("dm") or "sddm"
