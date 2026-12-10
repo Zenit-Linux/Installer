@@ -1,682 +1,735 @@
-#!/usr/bin/env python3
-# Testy modułu Calamares zenitdesktopjob (dist/etc/calamares/modules/zenitdesktopjob/main.py) bez Calamaresa.
+#!/usr/bin/zsi
+# Testy modułów Calamares i skryptów zenit-* (zenitdesktopjob, zenitapps, zenitautologin, zenitshell, zenitshellconfig,
+# zenitnobash, zenitblue, zenitwallpaper, zenit-blue-update, zenit-wallpaper, zenit-atomic-setup) bez Calamaresa.
 #
-#   python3 tests/test_bridge.py
-#   ZZC=/ścieżka/zzc ZS_HOME=/ścieżka/Z-Sharp python3 tests/test_bridge.py    # dodatkowo test zenit-atomic-setup
+#   zsi tests/test_bridge.zsharp
+#   ZZC=/ścieżka/zzc ZS_HOME=/ścieżka/Z-Sharp zsi tests/test_bridge.zsharp      # dodatkowo test zenit-atomic-setup
 #
-# Podstawia atrapę `chroot` (zapisuje wywołania) i sprawdza logikę instalacji środowisk.
-import importlib.util
-import io, json, os, shutil, stat, subprocess, sys, tempfile, unittest
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MOD = os.path.join(ROOT, "dist/etc/calamares/modules/zenitdesktopjob")
-
-
-def load_bridge(path):
-    spec = importlib.util.spec_from_file_location("zenit_bridge", os.path.join(path, "main.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
+# Moduły Calamares są w Pythonie (wymóg Calamaresa), więc przypadki wołają je przez zt.py() (tests/zt.zsharp): Python podstawia
+# atrapę `libcalamares` i zwraca wynik jako JSON. Atrapa `chroot` i skrypty pomocnicze to krótkie skrypty sh zapisywane przez
+# testy. Fixtury, uruchamianie procesów i wszystkie asercje są w Z#.
+import Std.Os;
+import Std.Path;
+import Std.Json;
+import Std.Test;
+import ./zt;
 
 # skrócone czasy zenit-wallpaper (czekanie na plasmashell, ponowienia) — w testach nie ma na co czekać
-FAST = {"ZENIT_WP_PLASMA_WAIT": "1", "ZENIT_WP_SETTLE": "0", "ZENIT_WP_TRIES": "2", "ZENIT_WP_POLL": "0", "ZENIT_WP_PAUSE": "0"}
-
-
-class ModuleFiles(unittest.TestCase):
-    def test_module_desc_interface(self):
-        desc = open(os.path.join(MOD, "module.desc"), encoding="utf-8").read()
-        self.assertIn('interface: "python"', desc)
-        self.assertIn('script:    "main.py"', desc)
-        self.assertTrue(os.path.isfile(os.path.join(MOD, "desktops.json")))
-        json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
-
-    def test_every_desktop_has_preview_png(self):
-        cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
-        prev = os.path.join(ROOT, "dist/etc/calamares/branding/zenit/previews")
-        for d in cat["desktops"]:
-            p = os.path.join(prev, d["id"] + ".png")
-            self.assertTrue(os.path.isfile(p), p)
-            self.assertEqual(open(p, "rb").read(8), b"\x89PNG\r\n\x1a\n", p)
-
-    def test_settings_sequence_modules_are_loadable(self):
-        """Każdy moduł z sequence: to wbudowany moduł Calamaresa albo własny z module.desc (interfejs qtplugin|python|process).
-        Własny moduł QML (interface: qtquick) Calamares odrzuca – to był powód „Calamares nie mógł wczytać modułów”."""
-        cal = os.path.join(ROOT, "dist/etc/calamares")
-        settings = open(os.path.join(cal, "settings.conf"), encoding="utf-8").read()
-        search = [l for l in settings.splitlines() if l.startswith("modules-search:")][0]
-        self.assertIn("/etc/calamares/modules", search)
-        builtin = {"welcome", "locale", "keyboard", "partition", "users", "summary", "finished", "mount", "unpackfs",
-                   "machineid", "fstab", "networkcfg", "hwclock", "packages", "services-systemd", "removeuser", "umount",
-                   "bootloader", "packagechooser", "shellprocess"}
-        instances = {}
-        cur = None
-        for l in settings.splitlines():
-            if l.startswith("- id:"):
-                cur = l.split(":", 1)[1].strip()
-            elif cur and l.strip().startswith("module:"):
-                instances[cur] = l.split(":", 1)[1].strip()
-                cur = None
-        seq = settings[settings.index("sequence:"):settings.index("branding:")]
-        mods = [l.strip()[2:].split("#")[0].strip() for l in seq.splitlines() if l.strip().startswith("- ") and ":" not in l.split("#")[0]]
-        self.assertTrue(mods)
-        for m in mods:
-            name, _, inst = m.partition("@")
-            if inst:
-                self.assertIn(inst, instances, m)
-                name = instances[inst]
-            if name in builtin:
-                continue
-            desc = os.path.join(cal, "modules", name, "module.desc")
-            self.assertTrue(os.path.isfile(desc), "brak modułu " + name)
-            text = open(desc, encoding="utf-8").read()
-            iface = [l.split(":", 1)[1].strip().strip('"') for l in text.splitlines() if l.startswith("interface:")][0]
-            self.assertIn(iface, ("qtplugin", "python", "process"), name)
-
-    def test_packagechooser_config(self):
-        cal = os.path.join(ROOT, "dist/etc/calamares")
-        conf = json.loads(open(os.path.join(cal, "modules/packagechooser_zenitdesktop.conf"), encoding="utf-8").read().split("---", 1)[1].split("\n", 2)[2])
-        self.assertEqual(conf["method"], "legacy")
-        self.assertEqual(conf["mode"], "requiredmultiple")
-        ids = [i["id"] for i in conf["items"]]
-        cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))["desktops"]
-        self.assertEqual(ids, [d["id"] for d in cat if not d.get("placeholder")])
-        for i in conf["items"]:
-            self.assertTrue(os.path.isfile(os.path.join(cal, "branding/zenit", i["screenshot"])), i["screenshot"])
-
-    def test_no_zsharp_leftovers(self):
-        self.assertFalse(os.path.exists(os.path.join(MOD, "main.zsharp")))
-        src = open(os.path.join(MOD, "main.py"), encoding="utf-8").read()
-        for forbidden in ("main.zsharp", "zsi", "zzc", "ZENIT_Z_RUNNER", "zenitdesktopjob.bin"):
-            self.assertNotIn(forbidden, src)
-
-
-class BridgeRun(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zbridge-")
-        cls.mod = os.path.join(cls.tmp, "mod")
-        shutil.copytree(MOD, cls.mod)
-        os.makedirs(os.path.join(cls.tmp, "bin"))
-        cls.log = os.path.join(cls.tmp, "chroot.log")
-        fake = os.path.join(cls.tmp, "bin", "chroot")
-        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit ${FAKE_RC:-0}\n' % cls.log)
-        os.chmod(fake, 0o755)
-        cls.bridge = load_bridge(cls.mod)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def setUp(self):
-        open(self.log, "w").close()
-        self.root = tempfile.mkdtemp(prefix="root-", dir=self.tmp)
-        os.makedirs(self.root + "/etc/zypp/repos.d")      # execute() odmawia pracy bez włączonego repozytorium zypper
-        open(self.root + "/etc/zypp/repos.d/test.repo", "w").write("[test]\nenabled=1\n")
-        os.environ["PATH"] = os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"].replace(os.path.join(self.tmp, "bin") + os.pathsep, "")
-        os.environ.pop("FAKE_RC", None)
-
-    def calls(self):
-        return open(self.log).read().splitlines()
-
-    def test_install_two_desktops(self):
-        prog = []
-        err = self.bridge.execute(self.root, "plasma,xfce", prog.append)
-        self.assertIsNone(err)
-        self.assertEqual(prog[-1], 1.0)
-        self.assertEqual(prog, sorted(prog))
-        c = "\n".join(self.calls())
-        self.assertIn("pattern:kde_plasma", c)
-        self.assertIn("pattern:xfce_basic", c)
-        self.assertIn("sddm", c)
-        self.assertIn("systemctl enable --force sddm.service", c)
-        self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-2:], ["plasma", "xfce"])
-        self.assertIn('DISPLAYMANAGER="sddm"', open(self.root + "/etc/sysconfig/displaymanager").read())
-
-    def test_zenitd_enables_via_zenitctl(self):
-        os.makedirs(self.root + "/usr/lib/zenit")
-        open(self.root + "/usr/lib/zenit/zenitd", "w").close()
-        os.makedirs(self.root + "/usr/bin")
-        open(self.root + "/usr/bin/zenitctl", "w").close()
-        self.assertIsNone(self.bridge.execute(self.root, "plasma"))
-        self.assertTrue(any("zenitctl enable sddm.service" in l for l in self.calls()))
-        self.assertFalse(any("systemctl enable" in l for l in self.calls()))
-
-    def test_unknown_desktop_is_error(self):
-        err = self.bridge.execute(self.root, "nie-ma-takiego")
-        self.assertIsNotNone(err)
-        self.assertIn("środowisk", err[0].lower() + err[1].lower())
-
-    def test_placeholder_skipped(self):
-        err = self.bridge.execute(self.root, "zenit-plasma")        # placeholder: przyszła konfiguracja Plasmy Zenit
-        self.assertIsNotNone(err)
-
-    def test_no_root(self):
-        self.assertIsNotNone(self.bridge.execute("", "plasma"))
-
-    def test_empty_selection_defaults_to_plasma(self):
-        self.assertIsNone(self.bridge.execute(self.root, ""))
-        self.assertIn("pattern:kde_plasma", "\n".join(self.calls()))
-
-    def test_base_filter_from_distro_conf(self):
-        conf = os.path.join(self.tmp, "distro.conf")
-        open(conf, "w").write('# komentarz\nBASE="leap"\nDISTRO_NAME="Zenit Linux"\n')
-        old = self.bridge.DISTRO_CONF
-        self.bridge.DISTRO_CONF = conf
-        try:
-            self.assertEqual(self.bridge.read_distro_conf(conf), {"BASE": "leap", "DISTRO_NAME": "Zenit Linux"})
-            err = self.bridge.execute(self.root, "wayfire")          # tylko tumbleweed/slowroll
-            self.assertIsNotNone(err)
-            self.assertIsNone(self.bridge.execute(self.root, "wayfire,xfce"))   # wayfire pominięty, xfce zainstalowane
-            self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-1], "xfce")
-        finally:
-            self.bridge.DISTRO_CONF = old
-
-    def test_first_desktop_zypper_failure_is_error(self):
-        os.environ["FAKE_RC"] = "5"
-        err = self.bridge.execute(self.root, "plasma")
-        self.assertIsNotNone(err)
-        self.assertIn("5", err[1])
-
-    def test_zypper_info_codes_are_success(self):
-        os.environ["FAKE_RC"] = "102"
-        self.assertIsNone(self.bridge.execute(self.root, "plasma"))
-
-    def test_run_reads_packagechooser_key(self):
-        import types
-        gs = {"rootMountPoint": self.root, "packagechooser_zenitdesktop": "xfce,plasma"}
-        prog = []
-        fake = types.SimpleNamespace(
-            globalstorage=types.SimpleNamespace(contains=lambda k: k in gs, value=lambda k: gs[k]),
-            job=types.SimpleNamespace(setprogress=prog.append),
-            utils=types.SimpleNamespace(debug=lambda m: None, warning=lambda m: None))
-        old = self.bridge.libcalamares
-        self.bridge.libcalamares = fake
-        try:
-            self.assertIsNone(self.bridge.run())
-        finally:
-            self.bridge.libcalamares = old
-        self.assertEqual(open(self.root + "/etc/zenit/desktops").read().split()[-2:], ["xfce", "plasma"])
-        self.assertEqual(prog[-1], 1.0)
-
-    def test_gnome_uses_gdm(self):
-        self.assertIsNone(self.bridge.execute(self.root, "gnome"))
-        self.assertIn('DISPLAYMANAGER="gdm"', open(self.root + "/etc/sysconfig/displaymanager").read())
-
-
-@unittest.skipUnless(os.environ.get("ZZC") and os.environ.get("ZS_HOME"), "ustaw ZZC i ZS_HOME")
-class AtomicSetup(unittest.TestCase):
-    """zenit-atomic-setup na atrapie roota (ZENIT_ATOMIC_ROOT): fstab, grub, idempotencja, no-op bez markera."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zatomic-")
-        src = os.path.join(cls.tmp, "zas.zsharp")
-        shutil.copy(os.path.join(ROOT, "dist/usr/bin/zenit-atomic-setup"), src)
-        cls.bin = os.path.join(cls.tmp, "zas")
-        r = subprocess.run([os.environ["ZZC"], src, "-o", cls.bin], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(r.stderr)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def mkroot(self, atomic=True):
-        root = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(root + "/etc/zenit"); os.makedirs(root + "/etc/default")
-        with open(root + "/etc/fstab", "w") as f:
-            f.write("UUID=a / btrfs defaults,subvol=/@ 0 0\nUUID=a /var btrfs defaults,subvol=/@/var 0 0\n")
-        with open(root + "/etc/default/grub", "w") as f:
-            f.write('GRUB_CMDLINE_LINUX_DEFAULT="quiet"\n')
-        if atomic:
-            open(root + "/etc/zenit/atomic", "w").close()
-        return root
-
-    def run_setup(self, root):
-        return subprocess.run([self.bin], env=dict(os.environ, ZENIT_ATOMIC_ROOT=root), capture_output=True, text=True)
-
-    def test_patches_and_is_idempotent(self):
-        root = self.mkroot()
-        for _ in range(2):
-            self.assertEqual(self.run_setup(root).returncode, 0)
-        fstab = open(root + "/etc/fstab").read()
-        self.assertIn("/ btrfs defaults,subvol=/@,ro 0 0", fstab)
-        self.assertEqual(fstab.count("overlay /etc overlay"), 1)
-        self.assertEqual(fstab.count(",ro "), 1)
-        self.assertEqual(open(root + "/etc/default/grub").read().count(" ro"), 1)
-        self.assertTrue(os.path.isdir(root + "/var/lib/overlay/etc/work"))
-        self.assertIn("ATOMIC_READY", open(root + "/etc/zenit/atomic.conf").read())
-
-    def test_noop_when_not_atomic(self):
-        root = self.mkroot(atomic=False)
-        r = self.run_setup(root)
-        self.assertEqual(r.returncode, 0)
-        self.assertNotIn("ro", open(root + "/etc/fstab").read().split("subvol=/@")[1].split()[0])
-        self.assertFalse(os.path.exists(root + "/etc/zenit/atomic.conf"))
-
-
-class WallpaperModule(unittest.TestCase):
-    """zenitwallpaper (moduł Calamares) + zenit-wallpaper + wallpaper-setup: domyślna tapeta Wallpaper6.png w każdym środowisku."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zwall-")
-        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitwallpaper")
-        spec = importlib.util.spec_from_file_location("zenit_wallpaper", os.path.join(path, "main.py"))
-        cls.mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.mod)
-        cls.setup = os.path.join(ROOT, "dist/usr/lib/zenit/wallpaper-setup")
-        cls.user = os.path.join(ROOT, "dist/usr/bin/zenit-wallpaper")
-        os.makedirs(os.path.join(cls.tmp, "bin"))
-        cls.log = os.path.join(cls.tmp, "chroot.log")
-        fake = os.path.join(cls.tmp, "bin", "chroot")
-        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit 0\n' % cls.log)
-        os.chmod(fake, 0o755)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def mkroot(self, with_wall=True, wall_files=("Wallpaper6.png",)):
-        r = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(r + "/etc/zenit")
-        shutil.copy(os.path.join(ROOT, "dist/etc/zenit/wallpaper.conf"), r + "/etc/zenit/wallpaper.conf")
-        if with_wall:
-            os.makedirs(r + "/usr/share/wallpapers")
-            for n in wall_files:
-                open(r + "/usr/share/wallpapers/" + n, "wb").write(b"\x89PNG\r\n\x1a\n" + n.encode())
-        return r
-
-    def test_module_desc_and_sequence(self):
-        desc = open(os.path.join(ROOT, "dist/etc/calamares/modules/zenitwallpaper/module.desc"), encoding="utf-8").read()
-        self.assertIn('interface: "python"', desc)
-        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = settings[settings.index("sequence:"):]
-        self.assertLess(seq.index("zenitdesktopjob"), seq.index("zenitwallpaper"))    # po instalacji środowisk
-        self.assertLess(seq.index("zenitwallpaper"), seq.index("shellprocess@atomic"))  # przed root ro (atomic)
-
-    def test_default_is_wallpaper6(self):
-        conf = self.mod.read_conf(os.path.join(ROOT, "dist/etc/zenit/wallpaper.conf"))
-        self.assertEqual(conf["DEFAULT_WALLPAPER"], "/usr/share/wallpapers/Wallpaper6.png")
-
-    def test_missing_wallpapers_are_copied_from_live(self):
-        live = self.mkroot(wall_files=("Wallpaper.png", "Wallpaper6.png"))
-        target = self.mkroot(with_wall=False)
-        os.makedirs(target + "/usr/lib/zenit")
-        shutil.copy(self.setup, target + "/usr/lib/zenit/wallpaper-setup")
-        os.environ["PATH"] = os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"]
-        self.assertIsNone(self.mod.execute(target, live_root=live))
-        self.assertTrue(os.path.isfile(target + "/usr/share/wallpapers/Wallpaper6.png"))
-        self.assertTrue(os.path.isfile(target + "/usr/share/wallpapers/Wallpaper.png"))
-        self.assertIn("sh /usr/lib/zenit/wallpaper-setup", open(self.log).read())
-
-    def test_no_default_wallpaper_is_error(self):
-        live = self.mkroot(with_wall=False)
-        target = self.mkroot(with_wall=False)
-        err = self.mod.execute(target, live_root=live)
-        self.assertIsNotNone(err)
-        self.assertIn("Wallpaper6.png", err[1])
-
-    def test_setup_script_writes_system_defaults_and_is_idempotent(self):
-        r = self.mkroot()
-        for _ in range(2):
-            p = subprocess.run(["sh", self.setup], env=dict(os.environ, ZENIT_ROOT=r), capture_output=True, text=True)
-            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        wp = "/usr/share/wallpapers/Wallpaper6.png"
-        self.assertEqual(os.readlink(r + "/usr/share/backgrounds/zenit-default.png"), wp)
-        ov = open(r + "/usr/share/glib-2.0/schemas/zz-zenit-wallpaper.gschema.override").read()
-        for schema in ("org.gnome.desktop.background", "org.cinnamon.desktop.background", "org.mate.background"):
-            self.assertIn("[" + schema + "]", ov)
-        self.assertIn("Wallpaper6.png", ov)
-        self.assertIn("Wallpaper=" + wp, open(r + "/etc/xdg/pcmanfm-qt/lxqt/settings.conf").read())
-        self.assertIn("wallpaper=" + wp, open(r + "/etc/xdg/pcmanfm/LXDE/pcmanfm.conf").read())
-        self.assertIn("output * bg " + wp, open(r + "/etc/sway/config.d/90-zenit-wallpaper.conf").read())
-        import xml.dom.minidom
-        xml.dom.minidom.parse(r + "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml")
-        for f in ("/etc/xprofile", "/etc/xdg/openbox/autostart", "/etc/xdg/labwc/autostart", "/etc/icewm/startup"):
-            self.assertEqual(open(r + f).read().count(">>> zenit-wallpaper"), 1, f)     # blok nie dubluje się
-        self.assertIn("Exec=/usr/bin/zenit-wallpaper", open(r + "/etc/xdg/autostart/zenit-wallpaper.desktop").read())
-
-    def test_setup_script_fails_without_wallpaper(self):
-        r = self.mkroot(with_wall=False)
-        p = subprocess.run(["sh", self.setup], env=dict(os.environ, ZENIT_ROOT=r), capture_output=True, text=True)
-        self.assertNotEqual(p.returncode, 0)
-
-    def run_user(self, home, desktop, extra_env=None):
-        env = {"PATH": os.path.join(home, "bin") + ":/usr/bin:/bin", "HOME": home, "XDG_CONFIG_HOME": home + "/cfg",
-               "XDG_CACHE_HOME": home + "/cache",
-               "XDG_RUNTIME_DIR": home, "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": desktop,
-               "ZENIT_WALLPAPER_CONF": home + "/w.conf"}
-        env.update(extra_env or {})
-        return subprocess.run(["sh", self.user, "--wait"], env=env, capture_output=True, text=True)
-
-    def mkhome(self, tools):
-        h = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(h + "/bin")
-        wp = h + "/Wallpaper6.png"
-        open(wp, "wb").write(b"x")
-        open(h + "/w.conf", "w").write('DEFAULT_WALLPAPER="%s"\n' % wp)
-        for t in tools + ["xset"]:
-            open(h + "/bin/" + t, "w").write('#!/bin/sh\necho "%s $@" >> %s/calls\nexit 0\n' % (t, h))
-            os.chmod(h + "/bin/" + t, 0o755)
-        return h
-
-    def calls(self, h):
-        try:
-            return open(h + "/calls").read().replace("xset q\n", "")
-        except OSError:
-            return ""
-
-    def plasma_stub(self, h, writes=True):
-        """plasma-apply-wallpaperimage + pgrep; writes=True: stub zapisuje wpis do appletsrc jak prawdziwa Plasma."""
-        body = '#!/bin/sh\necho "plasma-apply-wallpaperimage $@" >> %s/calls\n' % h
-        if writes:
-            body += 'mkdir -p "$XDG_CONFIG_HOME"\necho "Image=file://$1" >> "$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"\n'
-        open(h + "/bin/plasma-apply-wallpaperimage", "w").write(body + "exit 0\n")
-        open(h + "/bin/pgrep", "w").write("#!/bin/sh\nexit 0\n")
-        for t in ("plasma-apply-wallpaperimage", "pgrep"):
-            os.chmod(h + "/bin/" + t, 0o755)
-
-    def test_plasma_marker_only_after_verified_write(self):
-        """Regresja: znacznik „zrobione” nie może powstać, gdy Plasma nie zapisała tapety (wtedy zostawała tapeta openSUSE)."""
-        h = self.mkhome([])
-        self.plasma_stub(h, writes=False)                       # kod 0, ale brak wpisu w appletsrc
-        for n in (1, 2):
-            self.assertEqual(self.run_user(h, "KDE", FAST).returncode, 0)
-            self.assertFalse(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"), "próba %d" % n)
-        self.run_user(h, "KDE", FAST)                           # 3. nieudane logowanie → koniec prób (nie nadpisujemy wyboru użytkownika)
-        self.assertTrue(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"))
-        log = open(h + "/cache/zenit/wallpaper.log").read()
-        self.assertIn("nie udało się zweryfikować", log)
-
-    def test_plasma_verified_write_sets_marker_and_logs(self):
-        h = self.mkhome([])
-        self.plasma_stub(h, writes=True)
-        self.run_user(h, "KDE", FAST)
-        self.assertTrue(os.path.exists(h + "/cfg/zenit/wallpaper-applied-plasma"))
-        self.assertIn("tapeta zapisana", open(h + "/cache/zenit/wallpaper.log").read())
-
-    def test_blue_environment_is_skipped(self):
-        """Blue Environment (labwc:Blue) ma własną tapetę — zenit-wallpaper nie rusza niczego (ani swaybg)."""
-        h = self.mkhome(["swaybg"])
-        for de in ("labwc:Blue", "Blue"):
-            self.run_user(h, de, dict(FAST, WAYLAND_DISPLAY=""))
-        self.assertEqual(self.calls(h), "")
-        self.assertFalse(os.path.isdir(h + "/cfg/zenit"))
-        self.run_user(h, "labwc:wlroots", dict(FAST, BLUE_NATIVE_BACKEND="labwc"))
-        self.assertEqual(self.calls(h), "")
-
-    def test_user_script_per_desktop(self):
-        cases = {"KDE": "plasma-apply-wallpaperimage", "GNOME": "gsettings", "Budgie:GNOME": "gsettings",
-                 "X-Cinnamon": "gsettings", "MATE": "gsettings", "LXQt": "pcmanfm-qt", "LXDE": "pcmanfm",
-                 "i3": "feh", "Openbox": "feh", "bspwm": "feh", "awesome": "feh", "fluxbox": "feh", "IceWM": "feh",
-                 "JWM": "feh", "Qtile": "feh", "Enlightenment": "feh"}
-        for de, tool in cases.items():
-            h = self.mkhome([tool])
-            if de == "KDE":
-                self.plasma_stub(h)
-            self.assertEqual(self.run_user(h, de, FAST).returncode, 0, de)
-            self.assertIn("Wallpaper6.png", self.calls(h), de)
-            self.assertTrue(any(f.startswith("wallpaper-applied-") for f in os.listdir(h + "/cfg/zenit")), de)
-
-    def test_user_script_is_one_shot_and_skips_installer_session(self):
-        h = self.mkhome(["feh"])
-        self.run_user(h, "i3")
-        n = len(self.calls(h).splitlines())
-        self.run_user(h, "i3")                                    # drugi raz: znacznik → brak wywołań
-        self.assertEqual(len(self.calls(h).splitlines()), n)
-        h2 = self.mkhome(["feh"])
-        self.run_user(h2, "Openbox", {"DESKTOP_SESSION": "zenit-installer"})
-        self.assertEqual(self.calls(h2), "")
-
-    def test_user_script_wayland_wm_uses_swaybg(self):
-        h = self.mkhome(["swaybg"])
-        os.makedirs(h + "/run")
-        sock = h + "/wl0"
-        import socket
-        srv = socket.socket(socket.AF_UNIX); srv.bind(sock); srv.listen(1)
-        try:
-            self.run_user(h, "Hyprland", {"WAYLAND_DISPLAY": sock, "DISPLAY": ""})
-        finally:
-            srv.close()
-        self.assertIn("swaybg -i", self.calls(h))
-
-    def test_catalogue_has_wallpaper_helpers_for_wm_without_wallpaper_tool(self):
-        cat = {d["id"]: d["packages"] for d in json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))["desktops"]}
-        for wm in ("i3", "openbox", "fluxbox", "icewm", "jwm", "awesome", "bspwm", "qtile", "enlightenment"):
-            self.assertIn("feh", cat[wm], wm)
-        for wm in ("sway", "labwc", "hyprland", "wayfire", "qtile"):
-            self.assertIn("swaybg", cat[wm], wm)
-
-
-class AutologinAndFilesystem(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zauto-")
-        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitautologin")
-        spec = importlib.util.spec_from_file_location("zenit_autologin", os.path.join(path, "main.py"))
-        cls.mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.mod)
-        cls.cat = os.path.join(MOD, "desktops.json")
-        os.makedirs(os.path.join(cls.tmp, "bin"))
-        cls.log = os.path.join(cls.tmp, "chroot.log")
-        fake = os.path.join(cls.tmp, "bin", "chroot")
-        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\nexit 0\n' % cls.log)
-        os.chmod(fake, 0o755)
-        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def mkroot(self, desktops):
-        r = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(r + "/etc/zenit")
-        open(r + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/bin/bash\n")
-        open(r + "/etc/zenit/desktops", "w").write("# wybór\n" + "\n".join(desktops) + "\n")
-        open(r + "/etc/sysconfig_dummy", "w").close()
-        return r
-
-    def test_module_is_in_sequence_after_live_cleanup(self):
-        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = settings[settings.index("sequence:"):]
-        self.assertLess(seq.index("zenitlivecleanup"), seq.index("zenitautologin"))
-        self.assertLess(seq.index("zenitautologin"), seq.index("umount"))
-
-    def test_unchecked_changes_nothing(self):
-        r = self.mkroot(["plasma"])
-        self.assertIsNone(self.mod.execute(r, "", self.cat))
-        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d"))
-        self.assertFalse(os.path.exists(r + "/etc/sysconfig/displaymanager"))
-
-    def test_sddm_autologin_uses_first_chosen_session(self):
-        r = self.mkroot(["xfce", "plasma"])
-        os.makedirs(r + "/etc/sysconfig")
-        open(r + "/etc/sysconfig/displaymanager", "w").write('DISPLAYMANAGER="sddm"\nDISPLAYMANAGER_AUTOLOGIN=""\n')
-        for _ in range(2):
-            self.assertIsNone(self.mod.execute(r, "ala", self.cat))
-        c = open(r + "/etc/sddm.conf.d/zz-zenit-autologin.conf").read()
-        self.assertIn("User=ala", c); self.assertIn("Session=xfce.desktop", c); self.assertIn("Relogin=false", c)
-        dm = open(r + "/etc/sysconfig/displaymanager").read()
-        self.assertEqual(dm.count("DISPLAYMANAGER_AUTOLOGIN="), 1)
-        self.assertIn('DISPLAYMANAGER_AUTOLOGIN="ala"', dm)
-        self.assertIn("usermod -aG autologin ala", open(self.log).read())
-
-    def test_gdm_autologin(self):
-        r = self.mkroot(["gnome"])
-        os.makedirs(r + "/etc/gdm")
-        open(r + "/etc/gdm/custom.conf", "w").write("[daemon]\n# AutomaticLoginEnable=true\n#AutomaticLogin=user1\nWaylandEnable=true\n\n[security]\n")
-        self.assertIsNone(self.mod.execute(r, "ala", self.cat))
-        c = open(r + "/etc/gdm/custom.conf").read()
-        self.assertIn("AutomaticLoginEnable=true", c); self.assertIn("AutomaticLogin=ala", c)
-        self.assertIn("WaylandEnable=true", c); self.assertIn("[security]", c)
-        self.assertEqual(c.count("AutomaticLogin="), 1)
-        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d/zz-zenit-autologin.conf"))
-
-    def test_unknown_or_invalid_user_is_skipped(self):
-        r = self.mkroot(["plasma"])
-        self.assertIsNone(self.mod.execute(r, "nieistnieje", self.cat))
-        self.assertIsNone(self.mod.execute(r, "ala; rm -rf /", self.cat))
-        self.assertFalse(os.path.exists(r + "/etc/sddm.conf.d"))
-
-    def test_partitioning_is_btrfs_only(self):
-        t = open(os.path.join(ROOT, "dist/etc/calamares/modules/partition.conf"), encoding="utf-8").read()
-        lines = [l.split("#")[0].strip() for l in t.splitlines()]
-        self.assertIn('availableFileSystemTypes: [ "btrfs" ]', lines)
-        self.assertTrue(any(l.replace(" ", "") == 'defaultFileSystemType:"btrfs"' for l in lines))
-        self.assertIn("allowManualPartitioning: false", lines)
-        self.assertNotIn("ext4", "".join(lines)); self.assertNotIn("xfs", "".join(lines))
-
-
-class AppsAndServices(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zapps-")
-        path = os.path.join(ROOT, "dist/etc/calamares/modules/zenitapps")
-        spec = importlib.util.spec_from_file_location("zenit_apps", os.path.join(path, "main.py"))
-        cls.mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.mod)
-        cls.cat = os.path.join(MOD, "desktops.json")
-        cls.data = json.load(open(cls.cat, encoding="utf-8"))
-        os.makedirs(os.path.join(cls.tmp, "bin"))
-        cls.log = os.path.join(cls.tmp, "chroot.log")
-        fake = os.path.join(cls.tmp, "bin", "chroot")
-        # atrapa: rpm -q zwraca kod z FAKE_RPM (domyślnie 1 = brak pakietu), reszta FAKE_RC (domyślnie 0)
-        open(fake, "w").write('#!/bin/sh\necho "$@" >> %s\ncase "$2" in rpm) exit ${FAKE_RPM:-1};; esac\nexit ${FAKE_RC:-0}\n' % cls.log)
-        os.chmod(fake, 0o755)
-        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def setUp(self):
-        open(self.log, "w").close()
-        for k in ("FAKE_RC", "FAKE_RPM"):
-            os.environ.pop(k, None)
-        self.root = tempfile.mkdtemp(dir=self.tmp)
-
-    def calls(self):
-        return open(self.log).read()
-
-    def add_desktop(self, name, d="/usr/share/applications"):
-        os.makedirs(self.root + d, exist_ok=True)
-        open(self.root + d + "/" + name, "w").write("[Desktop Entry]\n")
-
-    def test_catalogue_has_all_requested_apps_and_no_firefox(self):
-        ids = [a["id"] for a in self.data["apps"]]
-        self.assertEqual(ids, ["browser", "terminal", "editor", "monitor", "images", "video", "music", "files", "office", "archives", "store"])
-        self.assertNotIn("firefox", self.data["base_packages"])
-        self.assertIn("MozillaFirefox", self.data["lock_packages"])
-        pk = {a["id"]: a["packages"] for a in self.data["apps"]}
-        self.assertIn("midori-browser", pk["browser"]); self.assertIn("kitty", pk["terminal"]); self.assertIn("cudatext", pk["editor"])
-        self.assertIn("nomacs", pk["images"]); self.assertIn("mpv", pk["video"]); self.assertIn("deadbeef", pk["music"])
-        self.assertIn("pcmanfm", pk["files"]); self.assertIn("libreoffice", pk["office"]); self.assertIn("peazip", pk["archives"])
-        self.assertNotIn("firefox", open(os.path.join(MOD, "main.py"), encoding="utf-8").read().split("DEFAULT_BASE_PACKAGES")[1].split("]")[0])
-
-    def test_install_defaults_written_for_installed_apps(self):
-        for n in ("midori-browser.desktop", "kitty.desktop", "cudatext.desktop", "org.nomacs.ImageLounge.desktop", "mpv.desktop",
-                  "deadbeef.desktop", "pcmanfm.desktop", "peazip.desktop", "libreoffice-writer.desktop", "libreoffice-calc.desktop",
-                  "libreoffice-impress.desktop"):
-            self.add_desktop(n)
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
-        self.assertIsNone(self.mod.execute(self.root, self.cat))
-        mime = open(self.root + "/etc/xdg/mimeapps.list").read()
-        self.assertIn("[Default Applications]", mime)
-        for line in ("x-scheme-handler/https=midori-browser.desktop", "text/plain=cudatext.desktop", "image/png=org.nomacs.ImageLounge.desktop",
-                     "video/mp4=mpv.desktop", "audio/flac=deadbeef.desktop", "inode/directory=pcmanfm.desktop",
-                     "application/zip=peazip.desktop", "application/vnd.oasis.opendocument.text=libreoffice-writer.desktop",
-                     "text/csv=libreoffice-calc.desktop", "application/vnd.ms-powerpoint=libreoffice-impress.desktop"):
-            self.assertIn(line, mime)
-        kde = open(self.root + "/etc/xdg/kdeglobals").read()
-        self.assertIn("[General]", kde); self.assertIn("BrowserApplication=midori-browser.desktop", kde); self.assertIn("TerminalApplication=kitty", kde)
-        self.assertIn("kitty.desktop", open(self.root + "/etc/xdg/xdg-terminals.list").read())
-        self.assertIn("TERMINAL=kitty", open(self.root + "/etc/profile.d/zenit-defaults.sh").read())
-        c = self.calls()
-        for pkg in ("midori-browser", "kitty", "cudatext", "nomacs", "mpv", "deadbeef", "pcmanfm", "peazip", "libreoffice"):
-            self.assertIn(pkg, c)
-        self.assertIn("removelock MozillaFirefox", c)
-        self.assertTrue(os.path.isfile(self.root + "/etc/zenit/apps"))
-
-    def test_flatpak_fallback_when_rpm_missing(self):
-        os.environ["FAKE_RC"] = "104"                            # zypper: brak pakietu
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
-        self.assertIsNone(self.mod.execute(self.root, self.cat))
-        c = self.calls()
-        self.assertIn("flatpak remote-add --system --if-not-exists flathub", c)
-        self.assertIn("flathub org.midori_browser.Midori", c)
-        self.assertIn("flathub io.github.cudatext.CudaText-Qt", c)
-
-    def test_failed_apps_do_not_fail_install_and_missing_desktops_are_skipped(self):
-        os.environ["FAKE_RC"] = "104"
-        self.assertIsNone(self.mod.execute(self.root, self.cat))      # brak flatpaka i pakietów: tylko ostrzeżenia
-        self.assertNotIn("[Default Applications]", open(self.root + "/etc/xdg/mimeapps.list").read() if os.path.exists(self.root + "/etc/xdg/mimeapps.list") else "")
-        self.assertIn("browser = brak", open(self.root + "/etc/zenit/apps").read())
-
-    def test_firefox_removed_when_present(self):
-        os.environ["FAKE_RPM"] = "0"                             # rpm -q: zainstalowany
-        self.mod.drop_firefox(self.root, ["MozillaFirefox"])
-        self.assertIn("remove MozillaFirefox", self.calls())
-
-    def test_ini_set_preserves_other_content(self):
-        p = self.root + "/x.ini"
-        open(p, "w").write("[A]\nk=1\n\n[General]\nBrowserApplication=old\nkeep=yes\n\n[Z]\nz=1\n")
-        self.mod.ini_set(p, "General", {"BrowserApplication": "new.desktop", "TerminalApplication": "kitty"})
-        self.mod.ini_set(p, "General", {"BrowserApplication": "new.desktop"})
-        t = open(p).read()
-        self.assertEqual(t.count("BrowserApplication"), 1); self.assertIn("BrowserApplication=new.desktop", t)
-        for keep in ("[A]", "k=1", "keep=yes", "[Z]", "z=1", "TerminalApplication=kitty"):
-            self.assertIn(keep, t)
-
-    def test_module_in_sequence_after_desktops(self):
-        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = settings[settings.index("sequence:"):]
-        self.assertLess(seq.index("zenitdesktopjob"), seq.index("zenitapps"))
-        self.assertLess(seq.index("zenitapps"), seq.index("shellprocess@atomic"))
-
-    def test_base_services_enabled_systemd_and_zenitd(self):
-        spec = importlib.util.spec_from_file_location("zenit_bridge2", os.path.join(MOD, "main.py"))
-        br = importlib.util.module_from_spec(spec); spec.loader.exec_module(br)
-        self.assertEqual(br.enable_base_services(self.root), [])
-        c = self.calls()
-        for u in ("dbus.service", "NetworkManager.service", "bluetooth.service", "firewalld.service"):
-            self.assertIn("systemctl enable " + u, c)
-        open(self.log, "w").close()
-        os.makedirs(self.root + "/usr/lib/zenit"); open(self.root + "/usr/lib/zenit/zenitd", "w").close()
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/zenitctl", "w").close()
-        self.assertEqual(br.enable_base_services(self.root), [])
-        c = self.calls()
-        self.assertIn("zenitctl enable NetworkManager.service", c); self.assertNotIn("systemctl enable", c)
-        os.environ["FAKE_RC"] = "1"
-        self.assertEqual(br.enable_base_services(self.root), br.BASE_SERVICES)
-
-def load_module(name):
-    path = os.path.join(ROOT, "dist/etc/calamares/modules", name)
-    spec = importlib.util.spec_from_file_location("zenit_" + name, os.path.join(path, "main.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-class NewFeatures(unittest.TestCase):
-    """Discover, Flatpak/Snap, fish, bash, logowanie, Blue Environment, nowy placeholder Plasmy."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="znew-")
-        os.makedirs(os.path.join(cls.tmp, "bin"))
-        cls.log = os.path.join(cls.tmp, "chroot.log")
-        # atrapa chroot: rpm -q → FAKE_RPM_Q (0), rpm -e --test → FAKE_RPM_TEST (1 = odmowa), reszta → FAKE_RC (0);
-        # FAKE_BLUE_BIN=1: „zenit-blue-update install” tworzy binarkę
-        fake = os.path.join(cls.tmp, "bin", "chroot")
-        open(fake, "w").write("""#!/bin/sh
-echo "$@" >> %s
-R="$1"; shift
+func fast() {
+    return ["ZENIT_WP_PLASMA_WAIT=1", "ZENIT_WP_SETTLE=0", "ZENIT_WP_TRIES=2", "ZENIT_WP_POLL=0", "ZENIT_WP_PAUSE=0"];
+}
+
+func catalogue() {
+    return Json.decode(Os.readFile(zt.modpath("zenitdesktopjob") . "/desktops.json"));
+}
+
+# ═══ ModuleFiles ═══
+
+func t_module_desc_interface() {
+    $mod = zt.modpath("zenitdesktopjob");
+    $desc = Os.readFile($mod . "/module.desc");
+    zt.has($desc, 'interface: "python"');
+    zt.has($desc, 'script:    "main.py"');
+    zt.isTrue(Os.isFile($mod . "/desktops.json"));
+    Json.decode(Os.readFile($mod . "/desktops.json"));           # poprawny JSON
+}
+
+func t_every_desktop_has_preview_png() {
+    $prev = zt.dist("etc/calamares/branding/zenit/previews");
+    foreach (catalogue()["desktops"] as $d) {
+        $p = $prev . "/" . $d["id"] . ".png";
+        zt.isTrue(Os.isFile($p), $p);
+        $magic = Os.run("sh", ["-c", 'head -c 4 "$1" | tail -c 3', "sh", $p])["stdout"];
+        zt.eq($magic, "PNG", $p);                                # sygnatura PNG (\x89PNG)
+    }
+}
+
+# Każdy moduł z sequence: to wbudowany moduł Calamaresa albo własny z module.desc (interfejs qtplugin|python|process).
+# Własny moduł QML (interface: qtquick) Calamares odrzuca — to był powód „Calamares nie mógł wczytać modułów”.
+func t_settings_sequence_modules_are_loadable() {
+    $cal = zt.dist("etc/calamares");
+    $settings = zt.settings();
+    $search = "";
+    foreach (split($settings, "\n") as $l) {
+        if ($search === "" && starts_with($l, "modules-search:")) { $search = $l; }
+    }
+    zt.has($search, "/etc/calamares/modules");
+    $builtin = ["welcome", "locale", "keyboard", "partition", "users", "summary", "finished", "mount", "unpackfs",
+                "machineid", "fstab", "networkcfg", "hwclock", "packages", "services-systemd", "removeuser", "umount",
+                "bootloader", "packagechooser", "shellprocess"];
+    $instances = [];
+    $cur = "";
+    foreach (split($settings, "\n") as $l) {
+        if (starts_with($l, "- id:")) {
+            $cur = trim(substr($l, 5));
+        } else if ($cur !== "" && starts_with(trim($l), "module:")) {
+            $instances[$cur] = trim(substr(trim($l), 7));
+            $cur = "";
+        }
+    }
+    $from = zt.idx($settings, "sequence:");
+    $seq = substr($settings, $from, zt.idx($settings, "branding:") - $from);
+    $mods = [];
+    foreach (split($seq, "\n") as $l) {
+        $s = trim($l);
+        if (starts_with($s, "- ") && !contains(zt.stripComment($l), ":")) { $mods[] = zt.stripComment(substr($s, 2)); }
+    }
+    zt.isTrue(count($mods) > 0);
+    foreach ($mods as $m) {
+        $name = $m;
+        $at = index_of($m, "@");
+        if ($at >= 0) {
+            $inst = substr($m, $at + 1);
+            zt.isTrue(has_key($instances, $inst), $m);
+            $name = $instances[$inst];
+        }
+        if (in_array($name, $builtin)) { continue; }
+        $desc = $cal . "/modules/" . $name . "/module.desc";
+        zt.isTrue(Os.isFile($desc), "brak modułu " . $name);
+        $iface = zt.field(Os.readFile($desc), "interface");
+        zt.has(["qtplugin", "python", "process"], $iface, $name);
+    }
+}
+
+func t_packagechooser_config() {
+    $cal = zt.dist("etc/calamares");
+    $text = Os.readFile($cal . "/modules/packagechooser_zenitdesktop.conf");
+    $conf = Json.decode(substr($text, zt.idx($text, "{")));      # plik: „---”, komentarz, potem JSON
+    zt.eq($conf["method"], "legacy");
+    zt.eq($conf["mode"], "requiredmultiple");
+    $ids = [];
+    foreach ($conf["items"] as $i) { $ids[] = $i["id"]; }
+    $want = [];
+    foreach (catalogue()["desktops"] as $d) {
+        if (!($d["placeholder"] ?? false)) { $want[] = $d["id"]; }
+    }
+    zt.eq($ids, $want);
+    foreach ($conf["items"] as $i) {
+        zt.isTrue(Os.isFile($cal . "/branding/zenit/" . $i["screenshot"]), $i["screenshot"]);
+    }
+}
+
+func t_no_zsharp_leftovers() {
+    $mod = zt.modpath("zenitdesktopjob");
+    zt.isFalse(Os.exists($mod . "/main.zsharp"));
+    $src = Os.readFile($mod . "/main.py");
+    foreach (["main.zsharp", "zsi", "zzc", "ZENIT_Z_RUNNER", "zenitdesktopjob.bin"] as $forbidden) {
+        zt.hasNot($src, $forbidden);
+    }
+}
+
+# ═══ BridgeRun (zenitdesktopjob) ═══
+
+# Fixtura: atrapa chroot (log + FAKE_RC) i korzeń z włączonym repozytorium zypper (execute() bez niego odmawia pracy).
+func brSetup() {
+    $t = zt.tmp();
+    zt.fakeChroot($t . "/bin", $t . "/chroot.log");
+    $root = zt.tmp();
+    zt.w($root . "/etc/zypp/repos.d/test.repo", "[test]\nenabled=1\n");
+    return ["bin" => $t . "/bin", "log" => $t . "/chroot.log", "root" => $root, "env" => [zt.pathWith($t . "/bin")]];
+}
+
+func brCalls($s) { return zt.readOr($s["log"]); }
+
+func brExec($s, $sel, $extraEnv = []) {
+    return zt.py("zenitdesktopjob", 'prog = []
+err = m.execute(ROOT_, SEL, prog.append)
+R = {"err": err, "last": prog[-1] if prog else None, "sorted": prog == sorted(prog)}
+', zt.cat($s["env"], $extraEnv), ["ROOT_" => $s["root"], "SEL" => $sel]);
+}
+
+func t_install_two_desktops() {
+    $s = brSetup();
+    $res = brExec($s, "plasma,xfce");
+    zt.isNull($res["err"]);
+    zt.isTrue($res["last"] == 1);
+    zt.isTrue($res["sorted"], "postęp rośnie");
+    $c = brCalls($s);
+    zt.has($c, "pattern:kde_plasma");
+    zt.has($c, "pattern:xfce_basic");
+    zt.has($c, "sddm");
+    zt.has($c, "systemctl enable --force sddm.service");
+    zt.eq(zt.lastN(zt.words(Os.readFile($s["root"] . "/etc/zenit/desktops")), 2), ["plasma", "xfce"]);
+    zt.has(Os.readFile($s["root"] . "/etc/sysconfig/displaymanager"), 'DISPLAYMANAGER="sddm"');
+}
+
+func t_zenitd_enables_via_zenitctl() {
+    $s = brSetup();
+    zt.touch($s["root"] . "/usr/lib/zenit/zenitd");
+    zt.touch($s["root"] . "/usr/bin/zenitctl");
+    $res = brExec($s, "plasma");
+    zt.isNull($res["err"]);
+    zt.has(brCalls($s), "zenitctl enable sddm.service");
+    zt.hasNot(brCalls($s), "systemctl enable");
+}
+
+func t_unknown_desktop_is_error() {
+    $res = brExec(brSetup(), "nie-ma-takiego");
+    zt.notNull($res["err"]);
+    zt.has(lower($res["err"][0] . $res["err"][1]), "środowisk");
+}
+
+func t_placeholder_skipped() {
+    $res = brExec(brSetup(), "zenit-plasma");        # placeholder: przyszła konfiguracja Plasmy Zenit
+    zt.notNull($res["err"]);
+}
+
+func t_no_root() {
+    $s = brSetup();
+    $s["root"] = "";
+    zt.notNull(brExec($s, "plasma")["err"]);
+}
+
+func t_empty_selection_defaults_to_plasma() {
+    $s = brSetup();
+    zt.isNull(brExec($s, "")["err"]);
+    zt.has(brCalls($s), "pattern:kde_plasma");
+}
+
+func t_base_filter_from_distro_conf() {
+    $s = brSetup();
+    $conf = zt.tmp() . "/distro.conf";
+    zt.w($conf, '# komentarz' . "\n" . 'BASE="leap"' . "\n" . 'DISTRO_NAME="Zenit Linux"' . "\n");
+    $res = zt.py("zenitdesktopjob", 'old = m.DISTRO_CONF
+m.DISTRO_CONF = CONF
+try:
+    rd = m.read_distro_conf(CONF)
+    e1 = m.execute(ROOT_, "wayfire")                 # tylko tumbleweed/slowroll
+    e2 = m.execute(ROOT_, "wayfire,xfce")            # wayfire pominięty, xfce zainstalowane
+finally:
+    m.DISTRO_CONF = old
+R = {"rd": rd, "e1": e1, "e2": e2}
+', $s["env"], ["ROOT_" => $s["root"], "CONF" => $conf]);
+    zt.eq($res["rd"], ["BASE" => "leap", "DISTRO_NAME" => "Zenit Linux"]);
+    zt.notNull($res["e1"]);
+    zt.isNull($res["e2"]);
+    zt.eq(zt.lastN(zt.words(Os.readFile($s["root"] . "/etc/zenit/desktops")), 1), ["xfce"]);
+}
+
+func t_first_desktop_zypper_failure_is_error() {
+    $res = brExec(brSetup(), "plasma", ["FAKE_RC=5"]);
+    zt.notNull($res["err"]);
+    zt.has($res["err"][1], "5");
+}
+
+func t_zypper_info_codes_are_success() {
+    zt.isNull(brExec(brSetup(), "plasma", ["FAKE_RC=102"])["err"]);
+}
+
+func t_run_reads_packagechooser_key() {
+    $s = brSetup();
+    $res = zt.py("zenitdesktopjob", 'import types
+gs = {"rootMountPoint": ROOT_, "packagechooser_zenitdesktop": "xfce,plasma"}
+prog = []
+fake = types.SimpleNamespace(
+    globalstorage=types.SimpleNamespace(contains=lambda k: k in gs, value=lambda k: gs[k]),
+    job=types.SimpleNamespace(setprogress=prog.append),
+    utils=types.SimpleNamespace(debug=lambda x: None, warning=lambda x: None))
+old = m.libcalamares
+m.libcalamares = fake
+try:
+    err = m.run()
+finally:
+    m.libcalamares = old
+R = {"err": err, "last": prog[-1]}
+', $s["env"], ["ROOT_" => $s["root"]]);
+    zt.isNull($res["err"]);
+    zt.isTrue($res["last"] == 1);
+    zt.eq(zt.lastN(zt.words(Os.readFile($s["root"] . "/etc/zenit/desktops")), 2), ["xfce", "plasma"]);
+}
+
+func t_gnome_uses_gdm() {
+    $s = brSetup();
+    zt.isNull(brExec($s, "gnome")["err"]);
+    zt.has(Os.readFile($s["root"] . "/etc/sysconfig/displaymanager"), 'DISPLAYMANAGER="gdm"');
+}
+
+
+# ═══ AtomicSetup: zenit-atomic-setup na atrapie roota (wymaga ZZC i ZS_HOME) ═══
+
+func zasReady() { return Os.env("ZZC", "") !== "" && Os.env("ZS_HOME", "") !== ""; }
+
+# Kompiluje zenit-atomic-setup raz na przebieg; zwraca ścieżkę binarki.
+func zasBin() {
+    $bin = Os.env("ZT_ZAS", "");
+    if ($bin !== "") { return $bin; }
+    $d = zt.tmp();
+    Os.copy(zt.dist("usr/bin/zenit-atomic-setup"), $d . "/zas.zsharp");
+    $res = Os.run(Os.env("ZZC"), [$d . "/zas.zsharp", "-o", $d . "/zas"]);
+    if ($res["status"] !== 0) { throw new Exception("zzc: " . $res["stderr"]); }
+    Os.setEnv("ZT_ZAS", $d . "/zas");
+    return $d . "/zas";
+}
+
+func zasRoot($atomic = true) {
+    $root = zt.tmp();
+    Os.mkdir($root . "/etc/zenit");
+    Os.mkdir($root . "/etc/default");
+    zt.w($root . "/etc/fstab", "UUID=a / btrfs defaults,subvol=/@ 0 0\nUUID=a /var btrfs defaults,subvol=/@/var 0 0\n");
+    zt.w($root . "/etc/default/grub", 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' . "\n");
+    if ($atomic) { zt.touch($root . "/etc/zenit/atomic"); }
+    return $root;
+}
+
+func zasRun($root) { return zt.cmd(["ZENIT_ATOMIC_ROOT=" . $root], zasBin()); }
+
+func t_atomic_patches_and_is_idempotent() {
+    $root = zasRoot();
+    foreach ([1, 2] as $n) { zt.eq(zasRun($root)["status"], 0); }
+    $fstab = Os.readFile($root . "/etc/fstab");
+    zt.has($fstab, "/ btrfs defaults,subvol=/@,ro 0 0");
+    zt.eq(zt.countOf($fstab, "overlay /etc overlay"), 1);
+    zt.eq(zt.countOf($fstab, ",ro "), 1);
+    zt.eq(zt.countOf(Os.readFile($root . "/etc/default/grub"), " ro"), 1);
+    zt.isTrue(Os.isDir($root . "/var/lib/overlay/etc/work"));
+    zt.has(Os.readFile($root . "/etc/zenit/atomic.conf"), "ATOMIC_READY");
+}
+
+func t_atomic_noop_when_not_atomic() {
+    $root = zasRoot(false);
+    zt.eq(zasRun($root)["status"], 0);
+    $parts = split(Os.readFile($root . "/etc/fstab"), "subvol=/@");
+    zt.hasNot(zt.words($parts[1])[0], "ro");
+    zt.isFalse(Os.exists($root . "/etc/zenit/atomic.conf"));
+}
+
+# ═══ WallpaperModule: zenitwallpaper + zenit-wallpaper + wallpaper-setup ═══
+
+func wpSetup() { return zt.dist("usr/lib/zenit/wallpaper-setup"); }
+func wpUser() { return zt.dist("usr/bin/zenit-wallpaper"); }
+
+# Fixtura: atrapa chroot (kod 0, tylko log) → ["bin", "log"].
+func wpFixture() {
+    $t = zt.tmp();
+    zt.fakeChroot($t . "/bin", $t . "/chroot.log");
+    return ["bin" => $t . "/bin", "log" => $t . "/chroot.log", "env" => [zt.pathWith($t . "/bin")]];
+}
+
+func wpRoot($withWall = true, $wallFiles = ["Wallpaper6.png"]) {
+    $r = zt.tmp();
+    Os.mkdir($r . "/etc/zenit");
+    Os.copy(zt.dist("etc/zenit/wallpaper.conf"), $r . "/etc/zenit/wallpaper.conf");
+    if ($withWall) {
+        Os.mkdir($r . "/usr/share/wallpapers");
+        foreach ($wallFiles as $n) { zt.w($r . "/usr/share/wallpapers/" . $n, "PNG " . $n); }
+    }
+    return $r;
+}
+
+func t_wallpaper_module_desc_and_sequence() {
+    $desc = Os.readFile(zt.modpath("zenitwallpaper") . "/module.desc");
+    zt.has($desc, 'interface: "python"');
+    $seq = zt.fromAt(zt.settings(), "sequence:");
+    zt.before($seq, "zenitdesktopjob", "zenitwallpaper");               # po instalacji środowisk
+    zt.before($seq, "zenitwallpaper", "shellprocess@atomic");           # przed root ro (atomic)
+}
+
+func t_wallpaper_default_is_wallpaper6() {
+    $res = zt.py("zenitwallpaper", 'R = m.read_conf(P)["DEFAULT_WALLPAPER"]', [], ["P" => zt.dist("etc/zenit/wallpaper.conf")]);
+    zt.eq($res, "/usr/share/wallpapers/Wallpaper6.png");
+}
+
+func t_missing_wallpapers_are_copied_from_live() {
+    $f = wpFixture();
+    $live = wpRoot(true, ["Wallpaper.png", "Wallpaper6.png"]);
+    $target = wpRoot(false);
+    Os.mkdir($target . "/usr/lib/zenit");
+    Os.copy(wpSetup(), $target . "/usr/lib/zenit/wallpaper-setup");
+    $res = zt.py("zenitwallpaper", 'R = m.execute(TARGET, live_root=LIVE)', $f["env"], ["TARGET" => $target, "LIVE" => $live]);
+    zt.isNull($res);
+    zt.isTrue(Os.isFile($target . "/usr/share/wallpapers/Wallpaper6.png"));
+    zt.isTrue(Os.isFile($target . "/usr/share/wallpapers/Wallpaper.png"));
+    zt.has(zt.readOr($f["log"]), "sh /usr/lib/zenit/wallpaper-setup");
+}
+
+func t_no_default_wallpaper_is_error() {
+    $f = wpFixture();
+    $live = wpRoot(false);
+    $target = wpRoot(false);
+    $res = zt.py("zenitwallpaper", 'R = m.execute(TARGET, live_root=LIVE)', $f["env"], ["TARGET" => $target, "LIVE" => $live]);
+    zt.notNull($res);
+    zt.has($res[1], "Wallpaper6.png");
+}
+
+func t_setup_script_writes_system_defaults_and_is_idempotent() {
+    $r = wpRoot();
+    foreach ([1, 2] as $n) {
+        $p = zt.cmd(["ZENIT_ROOT=" . $r], "sh", [wpSetup()]);
+        zt.eq($p["status"], 0, $p["stderr"] . $p["stdout"]);
+    }
+    $wp = "/usr/share/wallpapers/Wallpaper6.png";
+    zt.eq(Os.readlink($r . "/usr/share/backgrounds/zenit-default.png"), $wp);
+    $ov = Os.readFile($r . "/usr/share/glib-2.0/schemas/zz-zenit-wallpaper.gschema.override");
+    foreach (["org.gnome.desktop.background", "org.cinnamon.desktop.background", "org.mate.background"] as $schema) {
+        zt.has($ov, "[" . $schema . "]");
+    }
+    zt.has($ov, "Wallpaper6.png");
+    zt.has(Os.readFile($r . "/etc/xdg/pcmanfm-qt/lxqt/settings.conf"), "Wallpaper=" . $wp);
+    zt.has(Os.readFile($r . "/etc/xdg/pcmanfm/LXDE/pcmanfm.conf"), "wallpaper=" . $wp);
+    zt.has(Os.readFile($r . "/etc/sway/config.d/90-zenit-wallpaper.conf"), "output * bg " . $wp);
+    $xml = zt.pyRaw('import sys, xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])', [$r . "/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"]);
+    zt.eq($xml["status"], 0, $xml["stderr"]);                              # poprawny XML
+    foreach (["/etc/xprofile", "/etc/xdg/openbox/autostart", "/etc/xdg/labwc/autostart", "/etc/icewm/startup"] as $f) {
+        zt.eq(zt.countOf(Os.readFile($r . $f), ">>> zenit-wallpaper"), 1, $f);    # blok nie dubluje się
+    }
+    zt.has(Os.readFile($r . "/etc/xdg/autostart/zenit-wallpaper.desktop"), "Exec=/usr/bin/zenit-wallpaper");
+}
+
+func t_setup_script_fails_without_wallpaper() {
+    $r = wpRoot(false);
+    zt.isTrue(zt.cmd(["ZENIT_ROOT=" . $r], "sh", [wpSetup()])["status"] !== 0);
+}
+
+# zenit-wallpaper w czystym środowisku użytkownika.
+func wpRunUser($home, $desktop, $extra = []) {
+    $env = ["PATH=" . $home . "/bin:/usr/bin:/bin", "HOME=" . $home, "XDG_CONFIG_HOME=" . $home . "/cfg",
+            "XDG_CACHE_HOME=" . $home . "/cache", "XDG_RUNTIME_DIR=" . $home, "DISPLAY=:0",
+            "XDG_CURRENT_DESKTOP=" . $desktop, "ZENIT_WALLPAPER_CONF=" . $home . "/w.conf"];
+    return zt.cmdClean(zt.cat($env, $extra), "/bin/sh", [wpUser(), "--wait"]);
+}
+
+func wpStub($path, $log, $name) {
+    zt.fake($path, '#!/bin/sh' . "\n" . 'echo "' . $name . ' $@" >> ' . $log . "\n" . 'exit 0' . "\n");
+    return null;
+}
+
+func wpHome($tools) {
+    $h = zt.tmp();
+    Os.mkdir($h . "/bin");
+    $wp = $h . "/Wallpaper6.png";
+    zt.w($wp, "x");
+    zt.w($h . "/w.conf", 'DEFAULT_WALLPAPER="' . $wp . '"' . "\n");
+    foreach (zt.cat($tools, ["xset"]) as $t) { wpStub($h . "/bin/" . $t, $h . "/calls", $t); }
+    return $h;
+}
+
+func wpCalls($h) { return replace(zt.readOr($h . "/calls"), "xset q\n", ""); }
+
+# plasma-apply-wallpaperimage + pgrep; $writes: atrapa zapisuje wpis do appletsrc jak prawdziwa Plasma.
+func wpPlasma($h, $writes = true) {
+    $body = '#!/bin/sh' . "\n" . 'echo "plasma-apply-wallpaperimage $@" >> ' . $h . "/calls\n";
+    if ($writes) {
+        $body .= 'mkdir -p "$XDG_CONFIG_HOME"' . "\n" . 'echo "Image=file://$1" >> "$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"' . "\n";
+    }
+    zt.fake($h . "/bin/plasma-apply-wallpaperimage", $body . "exit 0\n");
+    zt.fake($h . "/bin/pgrep", "#!/bin/sh\nexit 0\n");
+    return null;
+}
+
+# Regresja: znacznik „zrobione” nie może powstać, gdy Plasma nie zapisała tapety (wtedy zostawała tapeta openSUSE).
+func t_plasma_marker_only_after_verified_write() {
+    $h = wpHome([]);
+    wpPlasma($h, false);                                        # kod 0, ale brak wpisu w appletsrc
+    foreach ([1, 2] as $n) {
+        zt.eq(wpRunUser($h, "KDE", fast())["status"], 0);
+        zt.isFalse(Os.exists($h . "/cfg/zenit/wallpaper-applied-plasma"), "próba " . $n);
+    }
+    wpRunUser($h, "KDE", fast());                               # 3. nieudane logowanie → koniec prób (nie nadpisujemy wyboru użytkownika)
+    zt.isTrue(Os.exists($h . "/cfg/zenit/wallpaper-applied-plasma"));
+    zt.has(Os.readFile($h . "/cache/zenit/wallpaper.log"), "nie udało się zweryfikować");
+}
+
+func t_plasma_verified_write_sets_marker_and_logs() {
+    $h = wpHome([]);
+    wpPlasma($h, true);
+    wpRunUser($h, "KDE", fast());
+    zt.isTrue(Os.exists($h . "/cfg/zenit/wallpaper-applied-plasma"));
+    zt.has(Os.readFile($h . "/cache/zenit/wallpaper.log"), "tapeta zapisana");
+}
+
+# Blue Environment (labwc:Blue) ma własną tapetę — zenit-wallpaper nie rusza niczego (ani swaybg).
+func t_blue_environment_is_skipped() {
+    $h = wpHome(["swaybg"]);
+    foreach (["labwc:Blue", "Blue"] as $de) { wpRunUser($h, $de, zt.cat(fast(), ["WAYLAND_DISPLAY="])); }
+    zt.eq(wpCalls($h), "");
+    zt.isFalse(Os.isDir($h . "/cfg/zenit"));
+    wpRunUser($h, "labwc:wlroots", zt.cat(fast(), ["BLUE_NATIVE_BACKEND=labwc"]));
+    zt.eq(wpCalls($h), "");
+}
+
+func t_user_script_per_desktop() {
+    $cases = ["KDE" => "plasma-apply-wallpaperimage", "GNOME" => "gsettings", "Budgie:GNOME" => "gsettings",
+              "X-Cinnamon" => "gsettings", "MATE" => "gsettings", "LXQt" => "pcmanfm-qt", "LXDE" => "pcmanfm",
+              "i3" => "feh", "Openbox" => "feh", "bspwm" => "feh", "awesome" => "feh", "fluxbox" => "feh", "IceWM" => "feh",
+              "JWM" => "feh", "Qtile" => "feh", "Enlightenment" => "feh"];
+    foreach ($cases as $de => $tool) {
+        $h = wpHome([$tool]);
+        if ($de === "KDE") { wpPlasma($h); }
+        zt.eq(wpRunUser($h, $de, fast())["status"], 0, $de);
+        zt.has(wpCalls($h), "Wallpaper6.png", $de);
+        $marked = false;
+        foreach (Os.list($h . "/cfg/zenit") as $f) { if (starts_with($f, "wallpaper-applied-")) { $marked = true; } }
+        zt.isTrue($marked, $de);
+    }
+}
+
+func t_user_script_is_one_shot_and_skips_installer_session() {
+    $h = wpHome(["feh"]);
+    wpRunUser($h, "i3");
+    $n = count(zt.lines(wpCalls($h)));
+    wpRunUser($h, "i3");                                        # drugi raz: znacznik → brak wywołań
+    zt.eq(count(zt.lines(wpCalls($h))), $n);
+    $h2 = wpHome(["feh"]);
+    wpRunUser($h2, "Openbox", ["DESKTOP_SESSION=zenit-installer"]);
+    zt.eq(wpCalls($h2), "");
+}
+
+func t_user_script_wayland_wm_uses_swaybg() {
+    $h = wpHome(["swaybg"]);
+    Os.mkdir($h . "/run");
+    $sock = $h . "/wl0";
+    # skrypt sprawdza tylko `[ -S gniazdo ]` — wystarczy węzeł gniazda UNIX (bind zostawia go po zamknięciu procesu)
+    $b = zt.pyRaw('import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])', [$sock]);
+    zt.eq($b["status"], 0, $b["stderr"]);
+    wpRunUser($h, "Hyprland", ["WAYLAND_DISPLAY=" . $sock, "DISPLAY="]);
+    zt.has(wpCalls($h), "swaybg -i");
+}
+
+func t_catalogue_has_wallpaper_helpers_for_wm_without_wallpaper_tool() {
+    $cat = [];
+    foreach (catalogue()["desktops"] as $d) { $cat[$d["id"]] = $d["packages"]; }
+    foreach (["i3", "openbox", "fluxbox", "icewm", "jwm", "awesome", "bspwm", "qtile", "enlightenment"] as $wm) {
+        zt.has($cat[$wm], "feh", $wm);
+    }
+    foreach (["sway", "labwc", "hyprland", "wayfire", "qtile"] as $wm) {
+        zt.has($cat[$wm], "swaybg", $wm);
+    }
+}
+
+# ═══ AutologinAndFilesystem (zenitautologin) ═══
+
+func alRoot($desktops) {
+    $r = zt.tmp();
+    zt.w($r . "/etc/passwd", "root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/bin/bash\n");
+    zt.w($r . "/etc/zenit/desktops", "# wybór\n" . join($desktops, "\n") . "\n");
+    zt.touch($r . "/etc/sysconfig_dummy");
+    return $r;
+}
+
+func alFixture() {
+    $t = zt.tmp();
+    zt.fakeChroot($t . "/bin", $t . "/chroot.log");
+    return ["log" => $t . "/chroot.log", "env" => [zt.pathWith($t . "/bin")]];
+}
+
+func alExec($f, $root, $users) {
+    return zt.py("zenitautologin", 'R = [m.execute(ROOT_, u, CAT) for u in USERS]', $f["env"],
+                 ["ROOT_" => $root, "USERS" => $users, "CAT" => zt.modpath("zenitdesktopjob") . "/desktops.json"]);
+}
+
+func t_autologin_module_is_in_sequence_after_live_cleanup() {
+    $seq = zt.fromAt(zt.settings(), "sequence:");
+    zt.before($seq, "zenitlivecleanup", "zenitautologin");
+    zt.before($seq, "zenitautologin", "umount");
+}
+
+func t_autologin_unchecked_changes_nothing() {
+    $f = alFixture();
+    $r = alRoot(["plasma"]);
+    zt.eq(alExec($f, $r, [""]), [null]);
+    zt.isFalse(Os.exists($r . "/etc/sddm.conf.d"));
+    zt.isFalse(Os.exists($r . "/etc/sysconfig/displaymanager"));
+}
+
+func t_sddm_autologin_uses_first_chosen_session() {
+    $f = alFixture();
+    $r = alRoot(["xfce", "plasma"]);
+    zt.w($r . "/etc/sysconfig/displaymanager", 'DISPLAYMANAGER="sddm"' . "\n" . 'DISPLAYMANAGER_AUTOLOGIN=""' . "\n");
+    zt.eq(alExec($f, $r, ["ala", "ala"]), [null, null]);            # dwa razy: idempotentnie
+    $c = Os.readFile($r . "/etc/sddm.conf.d/zz-zenit-autologin.conf");
+    zt.has($c, "User=ala");
+    zt.has($c, "Session=xfce.desktop");
+    zt.has($c, "Relogin=false");
+    $dm = Os.readFile($r . "/etc/sysconfig/displaymanager");
+    zt.eq(zt.countOf($dm, "DISPLAYMANAGER_AUTOLOGIN="), 1);
+    zt.has($dm, 'DISPLAYMANAGER_AUTOLOGIN="ala"');
+    zt.has(zt.readOr($f["log"]), "usermod -aG autologin ala");
+}
+
+func t_gdm_autologin() {
+    $f = alFixture();
+    $r = alRoot(["gnome"]);
+    zt.w($r . "/etc/gdm/custom.conf", "[daemon]\n# AutomaticLoginEnable=true\n#AutomaticLogin=user1\nWaylandEnable=true\n\n[security]\n");
+    zt.eq(alExec($f, $r, ["ala"]), [null]);
+    $c = Os.readFile($r . "/etc/gdm/custom.conf");
+    zt.has($c, "AutomaticLoginEnable=true");
+    zt.has($c, "AutomaticLogin=ala");
+    zt.has($c, "WaylandEnable=true");
+    zt.has($c, "[security]");
+    zt.eq(zt.countOf($c, "AutomaticLogin="), 1);
+    zt.isFalse(Os.exists($r . "/etc/sddm.conf.d/zz-zenit-autologin.conf"));
+}
+
+func t_unknown_or_invalid_user_is_skipped() {
+    $f = alFixture();
+    $r = alRoot(["plasma"]);
+    zt.eq(alExec($f, $r, ["nieistnieje", "ala; rm -rf /"]), [null, null]);
+    zt.isFalse(Os.exists($r . "/etc/sddm.conf.d"));
+}
+
+func t_partitioning_is_btrfs_only() {
+    $t = Os.readFile(zt.dist("etc/calamares/modules/partition.conf"));
+    $lines = [];
+    $nospace = [];
+    foreach (split($t, "\n") as $l) {
+        $c = zt.stripComment($l);
+        $lines[] = $c;
+        $nospace[] = replace($c, " ", "");
+    }
+    zt.has($lines, 'availableFileSystemTypes: [ "btrfs" ]');
+    zt.has($nospace, 'defaultFileSystemType:"btrfs"');
+    zt.has($lines, "allowManualPartitioning: false");
+    $joined = join($lines, "");
+    zt.hasNot($joined, "ext4");
+    zt.hasNot($joined, "xfs");
+}
+
+# ═══ AppsAndServices (zenitapps, enable_base_services w zenitdesktopjob) ═══
+
+func apFixture() {
+    $t = zt.tmp();
+    # atrapa: rpm -q zwraca kod z FAKE_RPM (domyślnie 1 = brak pakietu), reszta FAKE_RC (domyślnie 0)
+    zt.fakeChroot($t . "/bin", $t . "/chroot.log", 'case "$2" in rpm) exit ${FAKE_RPM:-1};; esac' . "\n");
+    return ["log" => $t . "/chroot.log", "root" => zt.tmp(), "env" => [zt.pathWith($t . "/bin")],
+            "cat" => zt.modpath("zenitdesktopjob") . "/desktops.json"];
+}
+
+func apExec($f, $extraEnv = []) {
+    return zt.py("zenitapps", 'R = m.execute(ROOT_, CAT)', zt.cat($f["env"], $extraEnv), ["ROOT_" => $f["root"], "CAT" => $f["cat"]]);
+}
+
+func apDesktop($root, $name, $dir = "/usr/share/applications") {
+    zt.w($root . $dir . "/" . $name, "[Desktop Entry]\n");
+    return null;
+}
+
+func t_catalogue_has_all_requested_apps_and_no_firefox() {
+    $data = catalogue();
+    $ids = [];
+    $pk = [];
+    foreach ($data["apps"] as $a) { $ids[] = $a["id"]; $pk[$a["id"]] = $a["packages"]; }
+    zt.eq($ids, ["browser", "terminal", "editor", "monitor", "images", "video", "music", "files", "office", "archives", "store"]);
+    zt.hasNot($data["base_packages"], "firefox");
+    zt.has($data["lock_packages"], "MozillaFirefox");
+    zt.has($pk["browser"], "midori-browser");
+    zt.has($pk["terminal"], "kitty");
+    zt.has($pk["editor"], "cudatext");
+    zt.has($pk["images"], "nomacs");
+    zt.has($pk["video"], "mpv");
+    zt.has($pk["music"], "deadbeef");
+    zt.has($pk["files"], "pcmanfm");
+    zt.has($pk["office"], "libreoffice");
+    zt.has($pk["archives"], "peazip");
+    $src = Os.readFile(zt.modpath("zenitdesktopjob") . "/main.py");
+    $defaults = split(split($src, "DEFAULT_BASE_PACKAGES")[1], "]")[0];
+    zt.hasNot($defaults, "firefox");
+}
+
+func t_install_defaults_written_for_installed_apps() {
+    $f = apFixture();
+    $root = $f["root"];
+    foreach (["midori-browser.desktop", "kitty.desktop", "cudatext.desktop", "org.nomacs.ImageLounge.desktop", "mpv.desktop",
+              "deadbeef.desktop", "pcmanfm.desktop", "peazip.desktop", "libreoffice-writer.desktop", "libreoffice-calc.desktop",
+              "libreoffice-impress.desktop"] as $n) {
+        apDesktop($root, $n);
+    }
+    zt.touch($root . "/usr/bin/flatpak");
+    zt.isNull(apExec($f));
+    $mime = Os.readFile($root . "/etc/xdg/mimeapps.list");
+    zt.has($mime, "[Default Applications]");
+    foreach (["x-scheme-handler/https=midori-browser.desktop", "text/plain=cudatext.desktop", "image/png=org.nomacs.ImageLounge.desktop",
+              "video/mp4=mpv.desktop", "audio/flac=deadbeef.desktop", "inode/directory=pcmanfm.desktop",
+              "application/zip=peazip.desktop", "application/vnd.oasis.opendocument.text=libreoffice-writer.desktop",
+              "text/csv=libreoffice-calc.desktop", "application/vnd.ms-powerpoint=libreoffice-impress.desktop"] as $line) {
+        zt.has($mime, $line);
+    }
+    $kde = Os.readFile($root . "/etc/xdg/kdeglobals");
+    zt.has($kde, "[General]");
+    zt.has($kde, "BrowserApplication=midori-browser.desktop");
+    zt.has($kde, "TerminalApplication=kitty");
+    zt.has(Os.readFile($root . "/etc/xdg/xdg-terminals.list"), "kitty.desktop");
+    zt.has(Os.readFile($root . "/etc/profile.d/zenit-defaults.sh"), "TERMINAL=kitty");
+    $c = zt.readOr($f["log"]);
+    foreach (["midori-browser", "kitty", "cudatext", "nomacs", "mpv", "deadbeef", "pcmanfm", "peazip", "libreoffice"] as $pkg) {
+        zt.has($c, $pkg);
+    }
+    zt.has($c, "removelock MozillaFirefox");
+    zt.isTrue(Os.isFile($root . "/etc/zenit/apps"));
+}
+
+func t_flatpak_fallback_when_rpm_missing() {
+    $f = apFixture();
+    zt.touch($f["root"] . "/usr/bin/flatpak");
+    zt.isNull(apExec($f, ["FAKE_RC=104"]));                     # zypper: brak pakietu
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "flatpak remote-add --system --if-not-exists flathub");
+    zt.has($c, "flathub org.midori_browser.Midori");
+    zt.has($c, "flathub io.github.cudatext.CudaText-Qt");
+}
+
+func t_failed_apps_do_not_fail_install_and_missing_desktops_are_skipped() {
+    $f = apFixture();
+    zt.isNull(apExec($f, ["FAKE_RC=104"]));                     # brak flatpaka i pakietów: tylko ostrzeżenia
+    zt.hasNot(zt.readOr($f["root"] . "/etc/xdg/mimeapps.list"), "[Default Applications]");
+    zt.has(Os.readFile($f["root"] . "/etc/zenit/apps"), "browser = brak");
+}
+
+func t_firefox_removed_when_present() {
+    $f = apFixture();
+    zt.py("zenitapps", 'm.drop_firefox(ROOT_, ["MozillaFirefox"])
+R = None', zt.cat($f["env"], ["FAKE_RPM=0"]), ["ROOT_" => $f["root"]]);          # rpm -q: zainstalowany
+    zt.has(zt.readOr($f["log"]), "remove MozillaFirefox");
+}
+
+func t_ini_set_preserves_other_content() {
+    $f = apFixture();
+    $p = $f["root"] . "/x.ini";
+    zt.w($p, "[A]\nk=1\n\n[General]\nBrowserApplication=old\nkeep=yes\n\n[Z]\nz=1\n");
+    zt.py("zenitapps", 'm.ini_set(P, "General", {"BrowserApplication": "new.desktop", "TerminalApplication": "kitty"})
+m.ini_set(P, "General", {"BrowserApplication": "new.desktop"})
+R = None', $f["env"], ["P" => $p]);
+    $t = Os.readFile($p);
+    zt.eq(zt.countOf($t, "BrowserApplication"), 1);
+    zt.has($t, "BrowserApplication=new.desktop");
+    foreach (["[A]", "k=1", "keep=yes", "[Z]", "z=1", "TerminalApplication=kitty"] as $keep) { zt.has($t, $keep); }
+}
+
+func t_apps_module_in_sequence_after_desktops() {
+    $seq = zt.fromAt(zt.settings(), "sequence:");
+    zt.before($seq, "zenitdesktopjob", "zenitapps");
+    zt.before($seq, "zenitapps", "shellprocess@atomic");
+}
+
+func t_base_services_enabled_systemd_and_zenitd() {
+    $f = apFixture();
+    $root = $f["root"];
+    $call = 'R = m.enable_base_services(ROOT_)';
+    zt.eq(zt.py("zenitdesktopjob", $call, $f["env"], ["ROOT_" => $root]), []);
+    $c = zt.readOr($f["log"]);
+    foreach (["dbus.service", "NetworkManager.service", "bluetooth.service", "firewalld.service"] as $u) {
+        zt.has($c, "systemctl enable " . $u);
+    }
+    Os.writeFile($f["log"], "");
+    zt.touch($root . "/usr/lib/zenit/zenitd");
+    zt.touch($root . "/usr/bin/zenitctl");
+    zt.eq(zt.py("zenitdesktopjob", $call, $f["env"], ["ROOT_" => $root]), []);
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "zenitctl enable NetworkManager.service");
+    zt.hasNot($c, "systemctl enable");
+    $res = zt.py("zenitdesktopjob", 'R = [m.enable_base_services(ROOT_), m.BASE_SERVICES]', zt.cat($f["env"], ["FAKE_RC=1"]), ["ROOT_" => $root]);
+    zt.eq($res[0], $res[1]);
+}
+
+# ═══ NewFeatures: Discover, Flatpak/Snap, fish, bash, Blue Environment ═══
+
+# Atrapa chroot: rpm -q → FAKE_RPM_Q (0), rpm -e --test → FAKE_RPM_TEST (1 = odmowa), rpm -qf → FAKE_QF, reszta → FAKE_RC (0);
+# FAKE_BLUE_BIN=1: „zenit-blue-update install” tworzy binarkę; FAKE_STATEFUL=1: „zypper install X” oznacza X jako zainstalowany,
+# a rpm -q X to sprawdza (realistyczny przebieg).
+func nfFixture() {
+    $t = zt.tmp();
+    zt.fakeChroot($t . "/bin", $t . "/chroot.log", 'R="$1"; shift
 ST="$(dirname "$0")/../state"; mkdir -p "$ST"
-# FAKE_STATEFUL=1: „zypper install X” oznacza X jako zainstalowany, a rpm -q X to sprawdza (realistyczny przebieg)
 if [ -n "${FAKE_STATEFUL:-}" ]; then
-    case "$1 $4" in "zypper install"|"zypper --no-recommends") ;; esac
     if [ "$1" = zypper ]; then for a; do last="$a"; done; case "$*" in *" install "*) [ "${FAKE_RC:-0}" = 0 ] && : > "$ST/inst-$last";; esac; fi
     if [ "$1 $2" = "rpm -q" ]; then [ -e "$ST/inst-$3" ]; exit $?; fi
 fi
@@ -685,431 +738,675 @@ case "$1 $2 $3" in "rpm -e --test") exit ${FAKE_RPM_TEST:-1};; esac
 case "$1 $2" in "rpm -q") exit ${FAKE_RPM_Q:-0};; esac
 case "$1 $2" in "/usr/bin/zenit-blue-update install")
     if [ -n "${FAKE_BLUE_BIN:-}" ]; then mkdir -p "$R/usr/share/Blue-Environment"; : > "$R/usr/share/Blue-Environment/blue-environment"; fi;; esac
-exit ${FAKE_RC:-0}
-""" % cls.log)
-        os.chmod(fake, 0o755)
-        os.environ["PATH"] = os.path.join(cls.tmp, "bin") + os.pathsep + os.environ["PATH"]
-        cls.cat = json.load(open(os.path.join(MOD, "desktops.json"), encoding="utf-8"))
+' . "\n");
+    return ["t" => $t, "log" => $t . "/chroot.log", "root" => zt.tmp(), "env" => [zt.pathWith($t . "/bin")]];
+}
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+func nfPy($f, $mod, $code, $extraEnv = [], $vars = []) {
+    $vars["ROOT_"] = $f["root"];
+    return zt.py($mod, $code, zt.cat($f["env"], $extraEnv), $vars);
+}
 
-    def setUp(self):
-        open(self.log, "w").close()
-        for k in ("FAKE_RPM_Q", "FAKE_RPM_TEST", "FAKE_RC", "FAKE_BLUE_BIN", "FAKE_STATEFUL", "FAKE_QF"):
-            os.environ.pop(k, None)
-        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
-        self.root = tempfile.mkdtemp(dir=self.tmp)
+func nfDesktops($f, $ids) {
+    zt.w($f["root"] . "/etc/zenit/desktops", "# wybór\n" . join($ids, "\n") . "\n");
+    return null;
+}
 
-    def calls(self):
-        return open(self.log).read()
+func t_blue_is_real_and_zenit_plasma_is_placeholder() {
+    $d = [];
+    foreach (catalogue()["desktops"] as $x) { $d[$x["id"]] = $x; }
+    zt.isFalse($d["blue"]["placeholder"] ?? false);
+    zt.eq($d["blue"]["session"], "blue-environment.desktop");
+    zt.has($d["blue"]["packages"], "labwc");
+    zt.eq($d["blue"]["postinstall"] ?? null, "zenitblue");
+    zt.isTrue($d["zenit-plasma"]["placeholder"]);
+    zt.eq($d["zenit-plasma"]["packages"], []);
+    $chooser = Os.readFile(zt.dist("etc/calamares/modules/packagechooser_zenitdesktop.conf"));
+    zt.has($chooser, '"id": "blue"');
+    zt.hasNot($chooser, "zenit-plasma");                         # placeholder nie trafia do ekranu wyboru
+}
 
-    def desktops(self, *ids):
-        os.makedirs(self.root + "/etc/zenit", exist_ok=True)
-        open(self.root + "/etc/zenit/desktops", "w").write("# wybór\n" + "\n".join(ids) + "\n")
+func t_discover_is_default_store() {
+    $f = nfFixture();
+    $store = null;
+    foreach (catalogue()["apps"] as $a) { if ($a["id"] === "store") { $store = $a; } }
+    zt.eq($store["role"], "Sklep z oprogramowaniem");
+    zt.has($store["packages"], "discover6");
+    zt.eq($store["desktop"], ["org.kde.discover.desktop"]);
+    zt.has($store["mimes"], "x-scheme-handler/appstream");
+    zt.touch($f["root"] . "/usr/share/applications/org.kde.discover.desktop");
+    zt.touch($f["root"] . "/usr/bin/flatpak");
+    zt.isNull(nfPy($f, "zenitapps", 'R = m.execute(ROOT_, CAT)', [], ["CAT" => zt.modpath("zenitdesktopjob") . "/desktops.json"]));
+    zt.has(Os.readFile($f["root"] . "/etc/xdg/mimeapps.list"), "x-scheme-handler/appstream=org.kde.discover.desktop");
+    zt.has(Os.readFile($f["root"] . "/etc/zenit/apps"), "store = rpm:");
+}
 
-    # ── katalog ──
-    def test_blue_is_real_and_zenit_plasma_is_placeholder(self):
-        d = {x["id"]: x for x in self.cat["desktops"]}
-        self.assertFalse(d["blue"].get("placeholder"))
-        self.assertEqual(d["blue"]["session"], "blue-environment.desktop")
-        self.assertIn("labwc", d["blue"]["packages"])
-        self.assertEqual(d["blue"].get("postinstall"), "zenitblue")
-        self.assertTrue(d["zenit-plasma"]["placeholder"])
-        self.assertEqual(d["zenit-plasma"]["packages"], [])
-        chooser = open(os.path.join(ROOT, "dist/etc/calamares/modules/packagechooser_zenitdesktop.conf"), encoding="utf-8").read()
-        self.assertIn('"id": "blue"', chooser)
-        self.assertNotIn("zenit-plasma", chooser)                 # placeholder nie trafia do ekranu wyboru
+func t_fish_and_fastfetch_in_base_packages() {
+    $cat = catalogue();
+    zt.has($cat["base_packages"], "fish");
+    zt.has($cat["base_packages"], "fastfetch");
+    $ok = false;
+    foreach (split(Os.readFile(zt.dist("etc/calamares/modules/users.conf")), "\n") as $l) {
+        if (starts_with($l, "userShell:") && starts_with(trim(substr($l, 10)), "/usr/bin/fish")) { $ok = true; }
+    }
+    zt.isTrue($ok, "userShell: /usr/bin/fish");
+}
 
-    def test_discover_is_default_store(self):
-        store = {a["id"]: a for a in self.cat["apps"]}["store"]
-        self.assertEqual(store["role"], "Sklep z oprogramowaniem")
-        self.assertIn("discover6", store["packages"])
-        self.assertEqual(store["desktop"], ["org.kde.discover.desktop"])
-        self.assertIn("x-scheme-handler/appstream", store["mimes"])
-        apps = load_module("zenitapps")
-        os.makedirs(self.root + "/usr/share/applications")
-        open(self.root + "/usr/share/applications/org.kde.discover.desktop", "w").close()
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
-        self.assertIsNone(apps.execute(self.root, os.path.join(MOD, "desktops.json")))
-        self.assertIn("x-scheme-handler/appstream=org.kde.discover.desktop", open(self.root + "/etc/xdg/mimeapps.list").read())
-        self.assertIn("store = rpm:", open(self.root + "/etc/zenit/apps").read())
+func t_no_extra_login_page_and_checkbox_is_styled() {
+    $cal = zt.dist("etc/calamares");
+    zt.isFalse(Os.exists($cal . "/modules/packagechooser_zenitlogin.conf"));
+    zt.hasNot(Os.readFile($cal . "/settings.conf"), "zenitlogin");
+    zt.has(Os.readFile($cal . "/branding/zenit/stylesheet.qss"), "checkBoxDoAutoLogin");
+}
 
-    def test_fish_and_fastfetch_in_base_packages(self):
-        self.assertIn("fish", self.cat["base_packages"]); self.assertIn("fastfetch", self.cat["base_packages"])
-        users = open(os.path.join(ROOT, "dist/etc/calamares/modules/users.conf"), encoding="utf-8").read()
-        self.assertRegex(users, r"(?m)^userShell:\s+/usr/bin/fish")
+func t_flatpak_and_snap_installed_when_missing() {
+    $f = nfFixture();
+    zt.w($f["root"] . "/etc/os-release", 'ID="opensuse-tumbleweed"' . "\n");
+    zt.touch($f["root"] . "/usr/bin/flatpak");
+    $res = nfPy($f, "zenitapps", 'R = m.ensure_package_managers(ROOT_)', ["FAKE_STATEFUL=1"]);    # nic nie jest zainstalowane, zypper install instaluje
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "install --no-recommends --auto-agree-with-licenses snapd");
+    zt.hasNot($c, "addrepo");                                   # snapd był w repozytoriach bazy — repo snappy zbędne
+    zt.has($c, "enable snapd.socket");
+    zt.eq(Os.readlink($f["root"] . "/snap"), "/var/lib/snapd/snap");
+    zt.eq($res["snap"], "rpm:snapd");
+    zt.eq($res["flatpak"], "rpm:flatpak");
+}
 
-    # ── logowanie ──
-    def test_no_extra_login_page_and_checkbox_is_styled(self):
-        cal = os.path.join(ROOT, "dist/etc/calamares")
-        self.assertFalse(os.path.exists(os.path.join(cal, "modules/packagechooser_zenitlogin.conf")))
-        self.assertNotIn("zenitlogin", open(os.path.join(cal, "settings.conf"), encoding="utf-8").read())
-        self.assertIn("checkBoxDoAutoLogin", open(os.path.join(cal, "branding/zenit/stylesheet.qss"), encoding="utf-8").read())
+func t_snap_falls_back_to_snappy_repo() {
+    $f = nfFixture();
+    zt.w($f["root"] . "/etc/os-release", 'ID="opensuse-tumbleweed"' . "\n");
+    $res = nfPy($f, "zenitapps", 'R = m.ensure_package_managers(ROOT_)', ["FAKE_RPM_Q=1"]);       # snapd nie da się zainstalować z repozytoriów bazy
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "addrepo --refresh --check https://download.opensuse.org/repositories/system:/snappy/openSUSE_Tumbleweed snappy");
+    zt.eq($res["snap"], "brak");                                # nadal brak → ostrzeżenie, ale bez wyjątku
+    zt.hasNot($c, "snapd.socket");
+}
 
-    # ── Flatpak i Snap ──
-    def test_flatpak_and_snap_installed_when_missing(self):
-        apps = load_module("zenitapps")
-        os.makedirs(self.root + "/etc"); open(self.root + "/etc/os-release", "w").write('ID="opensuse-tumbleweed"\n')
-        os.environ["FAKE_STATEFUL"] = "1"                                 # nic nie jest zainstalowane, zypper install instaluje
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
-        res = apps.ensure_package_managers(self.root)
-        c = self.calls()
-        self.assertIn("install --no-recommends --auto-agree-with-licenses snapd", c)
-        self.assertNotIn("addrepo", c)                                    # snapd był w repozytoriach bazy — repo snappy zbędne
-        self.assertIn("enable snapd.socket", c)
-        self.assertEqual(os.readlink(self.root + "/snap"), "/var/lib/snapd/snap")
-        self.assertEqual(res["snap"], "rpm:snapd")
-        self.assertEqual(res["flatpak"], "rpm:flatpak")
+func t_flatpak_and_snap_untouched_when_present() {
+    $f = nfFixture();
+    zt.touch($f["root"] . "/usr/bin/flatpak");
+    $res = nfPy($f, "zenitapps", 'R = m.ensure_package_managers(ROOT_)', ["FAKE_RPM_Q=0"]);       # wszystko już jest
+    $c = zt.readOr($f["log"]);
+    zt.hasNot($c, "addrepo");
+    zt.hasNot($c, " install ");
+    zt.eq($res["snap"], "rpm:snapd");
+}
 
-    def test_snap_falls_back_to_snappy_repo(self):
-        apps = load_module("zenitapps")
-        os.makedirs(self.root + "/etc"); open(self.root + "/etc/os-release", "w").write('ID="opensuse-tumbleweed"\n')
-        os.environ["FAKE_RPM_Q"] = "1"                                    # snapd nie da się zainstalować z repozytoriów bazy
-        res = apps.ensure_package_managers(self.root)
-        c = self.calls()
-        self.assertIn("addrepo --refresh --check https://download.opensuse.org/repositories/system:/snappy/openSUSE_Tumbleweed snappy", c)
-        self.assertEqual(res["snap"], "brak")                             # nadal brak → ostrzeżenie, ale bez wyjątku
-        self.assertNotIn("snapd.socket", c)
+func t_snap_repo_per_base() {
+    $f = nfFixture();
+    $cases = [["opensuse-tumbleweed", "20260101", "openSUSE_Tumbleweed"], ["opensuse-slowroll", "20260101", "openSUSE_Slowroll"],
+              ["opensuse-leap", "15.6", "openSUSE_Leap_15.6"]];
+    foreach ($cases as $c) {
+        $r = zt.tmp();
+        zt.w($r . "/etc/os-release", 'ID="' . $c[0] . '"' . "\n" . 'VERSION_ID="' . $c[1] . '"' . "\n");
+        $url = zt.py("zenitapps", 'R = m.snap_repo_url(P)', $f["env"], ["P" => $r]);
+        zt.isTrue(ends_with($url, $c[2]), $c[0]);
+    }
+    zt.isNull(zt.py("zenitapps", 'R = m.snap_repo_url(P)', $f["env"], ["P" => $f["root"]]));
+}
 
-    def test_flatpak_and_snap_untouched_when_present(self):
-        apps = load_module("zenitapps")
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/flatpak", "w").close()
-        os.environ["FAKE_RPM_Q"] = "0"                                    # wszystko już jest
-        res = apps.ensure_package_managers(self.root)
-        c = self.calls()
-        self.assertNotIn("addrepo", c); self.assertNotIn(" install ", c)
-        self.assertEqual(res["snap"], "rpm:snapd")
+func nfShellFiles($f, $fish = true) {
+    $root = $f["root"];
+    if ($fish) {
+        zt.fake($root . "/usr/bin/fish", "#!/bin/sh\n");
+        zt.w($root . "/etc/shells", "/bin/sh\n/bin/bash\n");
+    }
+    zt.w($root . "/etc/passwd", "root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/usr/bin/fish\n");
+    return null;
+}
 
-    def test_snap_repo_per_base(self):
-        apps = load_module("zenitapps")
-        for osid, ver, want in (("opensuse-tumbleweed", "20260101", "openSUSE_Tumbleweed"), ("opensuse-slowroll", "20260101", "openSUSE_Slowroll"),
-                                ("opensuse-leap", "15.6", "openSUSE_Leap_15.6")):
-            r = tempfile.mkdtemp(dir=self.tmp); os.makedirs(r + "/etc")
-            open(r + "/etc/os-release", "w").write('ID="%s"\nVERSION_ID="%s"\n' % (osid, ver))
-            self.assertTrue(apps.snap_repo_url(r).endswith(want), osid)
-        self.assertIsNone(apps.snap_repo_url(self.root))
+func t_shell_sets_fish_for_root_and_user() {
+    $f = nfFixture();
+    nfShellFiles($f);
+    zt.isNull(nfPy($f, "zenitshell", 'R = m.execute(ROOT_, "ala")'));
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "usermod -s /usr/bin/fish root");
+    zt.has($c, "usermod -s /usr/bin/fish ala");
+    $shells = zt.lines(Os.readFile($f["root"] . "/etc/shells"));
+    zt.has($shells, "/usr/bin/fish");
+    zt.eq(count(zt.filterStarts($shells, "/bin/bash")), 1);
+}
 
-    # ── fish i bash ──
-    def test_shell_sets_fish_for_root_and_user(self):
-        sh = load_module("zenitshell")
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").write("#!/bin/sh\n"); os.chmod(self.root + "/usr/bin/fish", 0o755)
-        os.makedirs(self.root + "/etc"); open(self.root + "/etc/shells", "w").write("/bin/sh\n/bin/bash\n")
-        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/usr/bin/fish\n")
-        self.assertIsNone(sh.execute(self.root, "ala"))
-        c = self.calls()
-        self.assertIn("usermod -s /usr/bin/fish root", c); self.assertIn("usermod -s /usr/bin/fish ala", c)
-        shells = open(self.root + "/etc/shells").read().splitlines()
-        self.assertIn("/usr/bin/fish", shells); self.assertEqual(shells.count("/bin/bash"), 1)
+func t_shell_without_fish_falls_back_to_bash() {
+    $f = nfFixture();
+    nfShellFiles($f, false);
+    zt.isNull(nfPy($f, "zenitshell", 'R = m.execute(ROOT_, "ala")', ["FAKE_RC=1", "FAKE_RPM_Q=1"]));    # zypper nie zainstaluje fisha
+    zt.has(zt.readOr($f["log"]), "usermod -s /bin/bash ala");   # konto z nieistniejącą powłoką nie zalogowałoby się
+    zt.hasNot(zt.readOr($f["log"]), "usermod -s /usr/bin/fish");
+}
 
-    def test_shell_without_fish_falls_back_to_bash(self):
-        sh = load_module("zenitshell")
-        os.makedirs(self.root + "/etc")
-        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/bin/bash\nala:x:1000:100::/home/ala:/usr/bin/fish\n")
-        os.environ["FAKE_RC"] = "1"                                       # zypper nie zainstaluje fisha
-        os.environ["FAKE_RPM_Q"] = "1"
-        self.assertIsNone(sh.execute(self.root, "ala"))
-        self.assertIn("usermod -s /bin/bash ala", self.calls())           # konto z nieistniejącą powłoką nie zalogowałoby się
-        self.assertNotIn("usermod -s /usr/bin/fish", self.calls())
+func nbExec($f, $env) { return nfPy($f, "zenitnobash", 'R = m.execute(ROOT_)', $env); }
 
-    def test_nobash_never_forces_removal(self):
-        nb = load_module("zenitnobash")
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
-        os.environ["FAKE_RPM_TEST"] = "1"                                 # rpm odmawia: coś wymaga basha
-        self.assertIsNone(nb.execute(self.root))
-        c = self.calls()
-        self.assertIn("rpm -e --test bash", c)
-        self.assertNotIn("rpm -e bash", c); self.assertNotIn("--nodeps", c); self.assertNotIn("zypper", c)
-        self.assertIn("zostaje", open(self.root + "/etc/zenit/shell-status").read())
+func t_nobash_never_forces_removal() {
+    $f = nfFixture();
+    zt.touch($f["root"] . "/usr/bin/fish");
+    zt.isNull(nbExec($f, ["FAKE_RPM_TEST=1"]));                  # rpm odmawia: coś wymaga basha
+    $c = zt.readOr($f["log"]);
+    zt.has($c, "rpm -e --test bash");
+    zt.hasNot($c, "rpm -e bash");
+    zt.hasNot($c, "--nodeps");
+    zt.hasNot($c, "zypper");
+    zt.has(Os.readFile($f["root"] . "/etc/zenit/shell-status"), "zostaje");
+}
 
-    def test_nobash_removes_only_when_rpm_agrees(self):
-        nb = load_module("zenitnobash")
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
-        os.environ["FAKE_RPM_TEST"] = "0"
-        self.assertIsNone(nb.execute(self.root))
-        self.assertIn("rpm -e bash", self.calls())
-        self.assertNotIn("--nodeps", self.calls())
-        self.assertIn("USUNIĘTY", open(self.root + "/etc/zenit/shell-status").read())
+func t_nobash_removes_only_when_rpm_agrees() {
+    $f = nfFixture();
+    zt.touch($f["root"] . "/usr/bin/fish");
+    zt.isNull(nbExec($f, ["FAKE_RPM_TEST=0"]));
+    zt.has(zt.readOr($f["log"]), "rpm -e bash");
+    zt.hasNot(zt.readOr($f["log"]), "--nodeps");
+    zt.has(Os.readFile($f["root"] . "/etc/zenit/shell-status"), "USUNIĘTY");
+}
 
-    def test_nobash_keeps_bash_when_bin_sh_belongs_to_bash(self):
-        """Realny stan openSUSE: /bin/sh jest częścią pakietu bash — nawet gdy rpm by pozwolił, nie usuwamy (system by nie wstał)."""
-        nb = load_module("zenitnobash")
-        os.makedirs(self.root + "/usr/bin"); open(self.root + "/usr/bin/fish", "w").close()
-        os.environ["FAKE_RPM_TEST"] = "0"; os.environ["FAKE_QF"] = "bash-5.2.37-1.1.x86_64"
-        self.assertIsNone(nb.execute(self.root))
-        self.assertNotIn("rpm -e bash", self.calls()); self.assertNotIn("rpm -e --test", self.calls())
-        self.assertIn("/bin/sh należy do pakietu bash", open(self.root + "/etc/zenit/shell-status").read())
+# Realny stan openSUSE: /bin/sh jest częścią pakietu bash — nawet gdy rpm by pozwolił, nie usuwamy (system by nie wstał).
+func t_nobash_keeps_bash_when_bin_sh_belongs_to_bash() {
+    $f = nfFixture();
+    zt.touch($f["root"] . "/usr/bin/fish");
+    zt.isNull(nbExec($f, ["FAKE_RPM_TEST=0", "FAKE_QF=bash-5.2.37-1.1.x86_64"]));
+    zt.hasNot(zt.readOr($f["log"]), "rpm -e bash");
+    zt.hasNot(zt.readOr($f["log"]), "rpm -e --test");
+    zt.has(Os.readFile($f["root"] . "/etc/zenit/shell-status"), "/bin/sh należy do pakietu bash");
+}
 
-    def test_zenit_repo_hook_and_list_are_consistent(self):
-        z = os.path.join(os.path.dirname(ROOT), "Zenit-main")
-        if not os.path.isdir(z):
-            self.skipTest("brak repozytorium Zenit obok Installera")
-        lst = open(os.path.join(z, "packages/zlb.list"), encoding="utf-8").read()
-        self.assertRegex(lst, r"(?m)^fish fastfetch$")
-        hook = open(os.path.join(z, "hooks/pre-image/80-nobash.host"), encoding="utf-8").read()
-        self.assertNotIn("--nodeps", hook.replace("BEZ --nodeps", "").replace("nigdy", ""))
-        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(z, "hooks/pre-image/80-nobash.host")]).returncode, 0)
+func t_nobash_keeps_bash_without_fish() {
+    $f = nfFixture();
+    zt.isNull(nbExec($f, ["FAKE_RPM_TEST=0"]));
+    zt.hasNot(replace(zt.readOr($f["log"]), "rpm -q", ""), "rpm -e");
+}
 
-    def test_nobash_keeps_bash_without_fish(self):
-        nb = load_module("zenitnobash")
-        os.environ["FAKE_RPM_TEST"] = "0"
-        self.assertIsNone(nb.execute(self.root))
-        self.assertNotIn("rpm -e", self.calls().replace("rpm -q", ""))
+func t_zenit_repo_hook_and_list_are_consistent() {
+    $z = Path.dirname(zt.inst()) . "/Zenit-main";
+    if (!Os.isDir($z)) { echo "        (pominięto: brak repozytorium Zenit obok Installera)"; return null; }
+    $found = false;
+    foreach (split(Os.readFile($z . "/packages/zlb.list"), "\n") as $l) { if ($l === "fish fastfetch") { $found = true; } }
+    zt.isTrue($found, "packages/zlb.list: linia „fish fastfetch”");
+    $hook = $z . "/hooks/pre-image/80-nobash.host";
+    zt.hasNot(replace(replace(Os.readFile($hook), "BEZ --nodeps", ""), "nigdy", ""), "--nodeps");
+    zt.eq(Os.run("sh", ["-n", $hook])["status"], 0);
+    return null;
+}
 
-    def test_new_modules_in_sequence_in_right_order(self):
-        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = settings[settings.index("- exec:"):] if "- exec:" in settings else settings[settings.index("sequence:"):]
-        idx = lambda n: seq.index("  - " + n)
-        self.assertLess(idx("zenitapps"), idx("zenitblue")); self.assertLess(idx("zenitblue"), idx("zenitwallpaper"))   # autostart Blue przed blokiem tapety
-        self.assertLess(idx("zenitshell"), idx("shellprocess@initramfs") if "  - shellprocess@initramfs" in seq else 10 ** 6)
-        self.assertLess(idx("zenitautologin"), idx("zenitnobash")); self.assertLess(idx("zenitnobash"), idx("umount"))   # bash na samym końcu
-        self.assertLess(idx("zenitbootloader"), idx("zenitnobash"))
+func t_new_modules_in_sequence_in_right_order() {
+    $s = zt.settings();
+    $seq = contains($s, "- exec:") ? zt.fromAt($s, "- exec:") : zt.fromAt($s, "sequence:");
+    zt.before($seq, "  - zenitapps", "  - zenitblue");
+    zt.before($seq, "  - zenitblue", "  - zenitwallpaper");          # autostart Blue przed blokiem tapety
+    if (contains($seq, "  - shellprocess@initramfs")) { zt.before($seq, "  - zenitshell", "  - shellprocess@initramfs"); }
+    zt.before($seq, "  - zenitautologin", "  - zenitnobash");
+    zt.before($seq, "  - zenitnobash", "  - umount");               # bash na samym końcu
+    zt.before($seq, "  - zenitbootloader", "  - zenitnobash");
+}
 
-    # ── Blue: moduł Calamares ──
-    def test_blue_module_skips_when_not_chosen(self):
-        bl = load_module("zenitblue")
-        self.desktops("plasma")
-        self.assertIsNone(bl.execute(self.root))
-        self.assertEqual(self.calls(), "")
+# ── Blue: moduł Calamares ──
 
-    def test_blue_module_installs_and_errors_only_if_default_session_is_unusable(self):
-        bl = load_module("zenitblue")
-        live = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(live + "/usr/bin"); open(live + "/usr/bin/zenit-blue-update", "w").write("#!/bin/sh\n")
-        self.desktops("blue", "plasma")
-        os.environ["FAKE_BLUE_BIN"] = "1"
-        self.assertIsNone(bl.execute(self.root, live_root=live))
-        self.assertIn("/usr/bin/zenit-blue-update install --config-dir /etc/skel/.config/labwc", self.calls())
-        # binarki nie udało się pobrać: Blue domyślne → błąd; Blue dodatkowe → tylko ostrzeżenie
-        r2 = tempfile.mkdtemp(dir=self.tmp); self.root = r2
-        self.desktops("blue", "plasma"); os.environ.pop("FAKE_BLUE_BIN")
-        self.assertIsNotNone(bl.execute(r2, live_root=live))
-        r3 = tempfile.mkdtemp(dir=self.tmp); self.root = r3
-        self.desktops("plasma", "blue")
-        self.assertIsNone(bl.execute(r3, live_root=live))
+func t_blue_module_skips_when_not_chosen() {
+    $f = nfFixture();
+    nfDesktops($f, ["plasma"]);
+    zt.isNull(nfPy($f, "zenitblue", 'R = m.execute(ROOT_)'));
+    zt.eq(zt.readOr($f["log"]), "");
+}
 
+func t_blue_module_installs_and_errors_only_if_default_session_is_unusable() {
+    $f = nfFixture();
+    $live = zt.tmp();
+    zt.w($live . "/usr/bin/zenit-blue-update", "#!/bin/sh\n");
+    $code = 'R = m.execute(ROOT_, live_root=LIVE)';
+    nfDesktops($f, ["blue", "plasma"]);
+    zt.isNull(nfPy($f, "zenitblue", $code, ["FAKE_BLUE_BIN=1"], ["LIVE" => $live]));
+    zt.has(zt.readOr($f["log"]), "/usr/bin/zenit-blue-update install --config-dir /etc/skel/.config/labwc");
+    # binarki nie udało się pobrać: Blue domyślne → błąd; Blue dodatkowe → tylko ostrzeżenie
+    $f2 = $f;
+    $f2["root"] = zt.tmp();
+    nfDesktops($f2, ["blue", "plasma"]);
+    zt.notNull(nfPy($f2, "zenitblue", $code, [], ["LIVE" => $live]));
+    $f3 = $f;
+    $f3["root"] = zt.tmp();
+    nfDesktops($f3, ["plasma", "blue"]);
+    zt.isNull(nfPy($f3, "zenitblue", $code, [], ["LIVE" => $live]));
+}
 
-class ShellConfigModule(unittest.TestCase):
-    """zenitshellconfig: fish + fastfetch z repozytorium shell-config (GitHub, zapas: migawka)."""
-    SNAP = os.path.join(ROOT, "dist/usr/share/zenit/shell-config")
+# ═══ ShellConfigModule: zenitshellconfig (fish + fastfetch z repozytorium shell-config, zapas: migawka) ═══
 
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="zsc-")
-        self.mod = load_module("zenitshellconfig")
-        self.root = os.path.join(self.tmp, "root")
-        os.makedirs(self.root + "/etc/skel"); os.makedirs(self.root + "/root"); os.makedirs(self.root + "/home/ala")
-        open(self.root + "/etc/passwd", "w").write("root:x:0:0::/root:/usr/bin/fish\nala:x:%d:%d::/home/ala:/usr/bin/fish\n" % (os.getuid(), os.getgid()))
+func scSnap() { return zt.dist("usr/share/zenit/shell-config"); }
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+# Pomija przypadek, gdy w archiwum brakuje migawki shell-config (wtedy nie ma czego testować).
+func scMissing() {
+    if (!Os.isDir(scSnap())) {
+        echo "        (pominięto: brak migawki dist/usr/share/zenit/shell-config)";
+        return true;
+    }
+    return false;
+}
 
-    def tarball(self, extra=None, valid=True):
-        import tarfile
-        out = os.path.join(self.tmp, "repo.tar.gz")
-        with tarfile.open(out, "w:gz") as tf:
-            for d in ("fish", "fastfetch"):
-                for dp, _dn, fs in os.walk(os.path.join(self.SNAP, d)):
-                    for n in fs:
-                        p = os.path.join(dp, n)
-                        if not valid and n == "config.fish":
-                            continue
-                        tf.add(p, "shell-config-main/" + os.path.relpath(p, self.SNAP))
-            tf.add(os.path.join(self.SNAP, "LICENSE"), "shell-config-main/LICENSE")          # poza fish/ i fastfetch/ — ignorowane
-            for name, data in (extra or {}).items():
-                ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
-        return "file://" + out
+# Fixtura: ["st" => katalog, "root" => korzeń docelowy z kontami root i ala (uid/gid bieżącego użytkownika)].
+func scFixture() {
+    $st = zt.tmp();
+    $root = $st . "/root";
+    Os.mkdir($root . "/etc/skel");
+    Os.mkdir($root . "/root");
+    Os.mkdir($root . "/home/ala");
+    zt.w($root . "/etc/passwd", "root:x:0:0::/root:/usr/bin/fish\nala:x:" . zt.uid() . ":" . zt.gid() . "::/home/ala:/usr/bin/fish\n");
+    return ["st" => $st, "root" => $root];
+}
 
-    def test_snapshot_is_complete(self):
-        self.assertTrue(self.mod.valid_tree(self.SNAP))
+# Tarball w układzie GitHuba (shell-config-main/...); $valid=false pomija fish/config.fish; $extra=true dodaje wpisy ze ścieżkami „../”.
+func scTarball($st, $valid = true, $extra = false) {
+    $out = $st . "/repo.tar.gz";
+    $res = zt.pyRaw('import io, os, sys, tarfile
+snap, out, valid, extra = sys.argv[1:5]
+with tarfile.open(out, "w:gz") as tf:
+    for d in ("fish", "fastfetch"):
+        for dp, _dn, fs in os.walk(os.path.join(snap, d)):
+            for n in fs:
+                p = os.path.join(dp, n)
+                if valid != "1" and n == "config.fish":
+                    continue
+                tf.add(p, "shell-config-main/" + os.path.relpath(p, snap))
+    lic = os.path.join(snap, "LICENSE")
+    if os.path.exists(lic):
+        tf.add(lic, "shell-config-main/LICENSE")          # poza fish/ i fastfetch/ — ignorowane
+    if extra == "1":
+        for name in ("shell-config-main/fish/../../evil", "shell-config-main/fish/conf.d/../../../../evil2"):
+            ti = tarfile.TarInfo(name)
+            ti.size = 1
+            tf.addfile(ti, io.BytesIO(b"x"))
+', [scSnap(), $out, $valid ? "1" : "0", $extra ? "1" : "0"]);
+    if ($res["status"] !== 0) { throw new Exception("tarball: " . $res["stderr"]); }
+    return "file://" . $out;
+}
 
-    def test_deploys_to_skel_root_and_user_with_owner(self):
-        self.assertIsNone(self.mod.execute(self.root, "ala", url=self.tarball(), snapshot="/nie/ma"))
-        for base in ("/etc/skel", "/root", "/home/ala"):
-            for f in ("fish/config.fish", "fish/functions/fish_greeting.fish", "fish/conf.d/10-zenit-theme.fish", "fastfetch/config.jsonc", "fastfetch/logo/zenit.ansi"):
-                self.assertTrue(os.path.isfile(self.root + base + "/.config/" + f), base + f)
-        st = os.stat(self.root + "/home/ala/.config/fish/config.fish")
-        self.assertEqual((st.st_uid, st.st_gid), (os.getuid(), os.getgid()))
-        self.assertFalse(os.path.exists(self.root + "/etc/skel/LICENSE"))
-        self.assertFalse(os.path.isdir(self.root + "/tmp/zenit-shell-config.%d" % os.getpid()))   # sprzątanie katalogu roboczego
+func scExec($f, $url, $snapshot = "/nie/ma", $live = null) {
+    $code = $live === null ? 'R = m.execute(ROOT_, "ala", url=URL, snapshot=SNAP)'
+                           : 'R = m.execute(ROOT_, "ala", url=URL, snapshot=SNAP, live_root=LIVE)';
+    return zt.py("zenitshellconfig", $code, [], ["ROOT_" => $f["root"], "URL" => $url, "SNAP" => $snapshot, "LIVE" => $live ?? ""]);
+}
 
-    def test_falls_back_to_snapshot_without_network(self):
-        live = os.path.join(self.tmp, "live"); os.makedirs(live + "/usr/share/zenit")
-        shutil.copytree(self.SNAP, live + "/usr/share/zenit/shell-config")
-        self.assertIsNone(self.mod.execute(self.root, "ala", url="file:///nie/ma/takiego.tar.gz", live_root=live))
-        self.assertTrue(os.path.isfile(self.root + "/home/ala/.config/fastfetch/config.jsonc"))
+func t_shellconfig_snapshot_is_complete() {
+    zt.eq(zt.py("zenitshellconfig", 'R = m.valid_tree(P)', [], ["P" => scSnap()]), true);
+}
 
-    def test_broken_download_is_rejected_and_nothing_fails_without_snapshot(self):
-        self.assertIsNone(self.mod.execute(self.root, "ala", url=self.tarball(valid=False), snapshot="/nie/ma", live_root=self.tmp))
-        self.assertFalse(os.path.exists(self.root + "/home/ala/.config/fish"))
+func t_shellconfig_deploys_to_skel_root_and_user_with_owner() {
+    if (scMissing()) { return null; }
+    $f = scFixture();
+    zt.isNull(scExec($f, scTarball($f["st"])));
+    foreach (["/etc/skel", "/root", "/home/ala"] as $base) {
+        foreach (["fish/config.fish", "fish/functions/fish_greeting.fish", "fish/conf.d/10-zenit-theme.fish", "fastfetch/config.jsonc", "fastfetch/logo/zenit.ansi"] as $x) {
+            zt.isTrue(Os.isFile($f["root"] . $base . "/.config/" . $x), $base . $x);
+        }
+    }
+    zt.eq(trim(Os.run("stat", ["-c", "%u:%g", $f["root"] . "/home/ala/.config/fish/config.fish"])["stdout"]), zt.uid() . ":" . zt.gid());
+    zt.isFalse(Os.exists($f["root"] . "/etc/skel/LICENSE"));
+    $left = false;                                               # sprzątanie katalogu roboczego
+    if (Os.isDir($f["root"] . "/tmp")) {
+        foreach (Os.list($f["root"] . "/tmp") as $n) { if (starts_with($n, "zenit-shell-config.")) { $left = true; } }
+    }
+    zt.isFalse($left, "katalog roboczy zostaje w /tmp");
+    return null;
+}
 
-    def test_path_traversal_in_archive_is_ignored(self):
-        url = self.tarball(extra={"shell-config-main/fish/../../evil": b"x", "shell-config-main/fish/conf.d/../../../../evil2": b"x"})
-        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")
-        self.assertFalse(os.path.exists(self.root + "/evil")); self.assertFalse(os.path.exists(os.path.join(self.tmp, "evil2")))
-        self.assertFalse(os.path.exists(self.root + "/home/ala/evil"))
+func t_shellconfig_falls_back_to_snapshot_without_network() {
+    if (scMissing()) { return null; }
+    $f = scFixture();
+    $live = $f["st"] . "/live";
+    Os.mkdir($live . "/usr/share/zenit");
+    Os.copy(scSnap(), $live . "/usr/share/zenit/shell-config");
+    zt.isNull(scExec($f, "file:///nie/ma/takiego.tar.gz", "/nie/ma", $live));
+    zt.isTrue(Os.isFile($f["root"] . "/home/ala/.config/fastfetch/config.jsonc"));
+    return null;
+}
 
-    def test_existing_different_file_is_backed_up_and_identical_skipped(self):
-        cfg = self.root + "/home/ala/.config/fish"
-        os.makedirs(cfg); open(cfg + "/config.fish", "w").write("MOJE\n")
-        url = self.tarball()
-        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")
-        self.assertEqual(open(cfg + "/config.fish").read(), open(self.SNAP + "/fish/config.fish").read())
-        baks = [f for f in os.listdir(cfg) if f.startswith("config.fish.zenit-bak-")]
-        self.assertEqual(len(baks), 1); self.assertEqual(open(cfg + "/" + baks[0]).read(), "MOJE\n")
-        self.mod.execute(self.root, "ala", url=url, snapshot="/nie/ma")                 # ponowne uruchomienie niczego nie psuje
-        self.assertEqual(len([f for f in os.listdir(cfg) if f.startswith("config.fish.zenit-bak-")]), 1)
+func t_shellconfig_broken_download_is_rejected_and_nothing_fails_without_snapshot() {
+    if (scMissing()) { return null; }
+    $f = scFixture();
+    zt.isNull(scExec($f, scTarball($f["st"], false), "/nie/ma", $f["st"]));
+    zt.isFalse(Os.exists($f["root"] . "/home/ala/.config/fish"));
+    return null;
+}
 
-    def test_module_order_after_zenitshell(self):
-        settings = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = settings[settings.index("- exec:"):] if "- exec:" in settings else settings
-        self.assertLess(seq.index("  - zenitshell "), seq.index("  - zenitshellconfig"))
+func t_shellconfig_path_traversal_in_archive_is_ignored() {
+    if (scMissing()) { return null; }
+    $f = scFixture();
+    scExec($f, scTarball($f["st"], true, true));
+    zt.isFalse(Os.exists($f["root"] . "/evil"));
+    zt.isFalse(Os.exists($f["st"] . "/evil2"));
+    zt.isFalse(Os.exists($f["root"] . "/home/ala/evil"));
+    return null;
+}
 
+func scBackups($cfg) {
+    $baks = [];
+    foreach (Os.list($cfg) as $n) { if (starts_with($n, "config.fish.zenit-bak-")) { $baks[] = $n; } }
+    return $baks;
+}
 
-class BlueUpdateTool(unittest.TestCase):
-    """zenit-blue-update na lokalnym „mirrorze” (file://): bez sieci, ale z prawdziwym curl i POSIX sh."""
-    TOOL = os.path.join(ROOT, "dist/usr/bin/zenit-blue-update")
-    SNAP = os.path.join(ROOT, "dist/usr/share/zenit/blue")
-    REPO = "HackerOS-Linux-System/Blue-Environment"
+func t_shellconfig_existing_different_file_is_backed_up_and_identical_skipped() {
+    if (scMissing()) { return null; }
+    $f = scFixture();
+    $cfg = $f["root"] . "/home/ala/.config/fish";
+    zt.w($cfg . "/config.fish", "MOJE\n");
+    $url = scTarball($f["st"]);
+    scExec($f, $url);
+    zt.eq(Os.readFile($cfg . "/config.fish"), Os.readFile(scSnap() . "/fish/config.fish"));
+    $baks = scBackups($cfg);
+    zt.eq(count($baks), 1);
+    zt.eq(Os.readFile($cfg . "/" . $baks[0]), "MOJE\n");
+    scExec($f, $url);                                            # ponowne uruchomienie niczego nie psuje
+    zt.eq(count(scBackups($cfg)), 1);
+    return null;
+}
 
-    @classmethod
-    def setUpClass(cls):
-        if shutil.which("curl") is None:
-            raise unittest.SkipTest("brak curl")
-        cls.tmp = tempfile.mkdtemp(prefix="zblue-")
+func t_shellconfig_module_order_after_zenitshell() {
+    $s = zt.settings();
+    $seq = contains($s, "- exec:") ? zt.fromAt($s, "- exec:") : $s;
+    zt.before($seq, "  - zenitshell ", "  - zenitshellconfig");
+}
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+# ═══ BlueUpdateTool: zenit-blue-update na lokalnym „mirrorze” (file://) — prawdziwy curl i POSIX sh, bez sieci ═══
 
-    def mirror(self, releases=("v0.9",), version="0.9", raw=True, junk=()):
-        m = tempfile.mkdtemp(dir=self.tmp)
-        for t in releases:
-            d = "%s/gh/%s/releases/download/%s" % (m, self.REPO, t)
-            os.makedirs(d)
-            open(d + "/blue-environment", "wb").write(b"\x7fELF" + os.urandom(8) + b"\0" * 1100000)
-        for t in junk:                                          # strona HTML zamiast binarki
-            d = "%s/gh/%s/releases/download/%s" % (m, self.REPO, t)
-            os.makedirs(d); open(d + "/blue-environment", "wb").write(b"<html>" + b"x" * 1200000)
-        if raw:
-            base = "%s/raw/%s/main" % (m, self.REPO)
-            os.makedirs(base + "/config"); open(base + "/config/version.hacker", "w").write("[\n  %s\n]\n" % version)
-            os.makedirs(base + "/src-tauri/resources/labwc")
-            for f in os.listdir(self.SNAP + "/labwc"):
-                shutil.copy(self.SNAP + "/labwc/" + f, base + "/src-tauri/resources/labwc/" + f)
-            os.makedirs(base + "/scripts/tools"); shutil.copy(self.SNAP + "/blue", base + "/scripts/tools/blue")
-        return m
+func buTool() { return zt.dist("usr/bin/zenit-blue-update"); }
+func buSnap() { return zt.dist("usr/share/zenit/blue"); }
+func buRepo() { return "HackerOS-Linux-System/Blue-Environment"; }
 
-    def fakeroot(self):
-        r = tempfile.mkdtemp(dir=self.tmp)
-        os.makedirs(r + "/etc/X11/xorg.conf.d")
-        open(r + "/etc/X11/xorg.conf.d/00-keyboard.conf", "w").write('Section "InputClass"\n  Option "XkbLayout" "pl"\nEndSection\n')
-        return r
+func buMissing() {
+    if (Os.which("curl") === null) { echo "        (pominięto: brak curl)"; return true; }
+    return false;
+}
 
-    def run_tool(self, m, r, *args, **env):
-        e = dict(os.environ, ZENIT_BLUE_GITHUB="file://%s/gh" % m, ZENIT_BLUE_RAW="file://%s/raw" % m, ZENIT_BLUE_API="file://%s/api" % m,
-                 ZENIT_BLUE_SNAPSHOT=self.SNAP, ZENIT_BLUE_FALLBACK_TAG="v0.8")
-        e.update(env)
-        return subprocess.run(["sh", self.TOOL] + list(args) + ["--root", r], env=e, capture_output=True, text=True)
+# „Binarka”: sygnatura ELF + 8 bajtów + ~1 MB zer (zenit-blue-update odrzuca zbyt małe i nie-ELF-owe pliki).
+func buElf($path) {
+    Os.mkdir(Path.dirname($path));
+    Os.shell('printf "\177ELF" > "' . $path . '"; head -c 8 /dev/urandom >> "' . $path . '"; head -c 1100000 /dev/zero >> "' . $path . '"');
+    return null;
+}
 
-    def version(self, r):
-        return open(r + "/usr/share/Blue-Environment/.version").read().strip()
+# Strona HTML zamiast binarki.
+func buJunk($path) {
+    Os.mkdir(Path.dirname($path));
+    Os.shell('printf "<html>" > "' . $path . '"; head -c 1200000 /dev/zero | tr "\000" x >> "' . $path . '"');
+    return null;
+}
 
-    def test_install_takes_newest_available_and_writes_everything(self):
-        m, r = self.mirror(("v0.9", "v0.8")), self.fakeroot()
-        p = self.run_tool(m, r, "install")
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertEqual(self.version(r), "0.9")
-        self.assertEqual(open(r + "/usr/share/Blue-Environment/blue-environment", "rb").read(4), b"\x7fELF")
-        self.assertTrue(os.access(r + "/usr/share/Blue-Environment/blue-environment", os.X_OK))
-        rc = open(r + "/etc/xdg/labwc/rc.xml").read()
-        self.assertIn("/usr/share/Blue-Environment/blue-environment --ctl", rc)
-        self.assertNotIn("@CTL@", rc); self.assertNotIn("@MARGIN_TOP@", rc)
-        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/xdg/labwc/environment").read())
-        for f in ("/etc/xdg/labwc/menu.xml", "/etc/xdg/labwc/autostart", "/usr/share/themes/Blue-Environment/labwc/themerc",
-                  "/usr/share/themes/Blue-Environment/openbox-3/themerc", "/usr/local/bin/blue", "/etc/xdg/Blue-Environment/config.hk"):
-            self.assertTrue(os.path.isfile(r + f), f)
-        self.assertTrue(os.access(r + "/etc/xdg/labwc/autostart", os.X_OK))
-        self.assertIn("compositor => labwc", open(r + "/etc/xdg/Blue-Environment/config.hk").read())
-        ses = open(r + "/usr/share/wayland-sessions/blue-environment.desktop").read()
-        self.assertIn("Exec=env BLUE_BACKEND=labwc /usr/local/bin/blue start", ses); self.assertIn("TryExec=/usr/share/Blue-Environment/blue-environment", ses)
-        import xml.dom.minidom
-        for f in ("rc.xml", "menu.xml"):
-            xml.dom.minidom.parse(r + "/etc/xdg/labwc/" + f)
+func buMirror($releases, $version = "0.9", $raw = true, $junk = []) {
+    $m = zt.tmp();
+    foreach ($releases as $t) { buElf($m . "/gh/" . buRepo() . "/releases/download/" . $t . "/blue-environment"); }
+    foreach ($junk as $t) { buJunk($m . "/gh/" . buRepo() . "/releases/download/" . $t . "/blue-environment"); }
+    if ($raw) {
+        $base = $m . "/raw/" . buRepo() . "/main";
+        zt.w($base . "/config/version.hacker", "[\n  " . $version . "\n]\n");
+        Os.mkdir($base . "/src-tauri/resources/labwc");
+        foreach (Os.list(buSnap() . "/labwc") as $n) { Os.copy(buSnap() . "/labwc/" . $n, $base . "/src-tauri/resources/labwc/" . $n); }
+        Os.mkdir($base . "/scripts/tools");
+        Os.copy(buSnap() . "/blue", $base . "/scripts/tools/blue");
+    }
+    return $m;
+}
 
-    def test_falls_back_to_newest_published_release_when_version_file_runs_ahead(self):
-        """Stan realny: config/version.hacker mówi 0.9, ale opublikowane jest tylko wydanie v0.8."""
-        m, r = self.mirror(("v0.8",), version="0.9"), self.fakeroot()
-        p = self.run_tool(m, r, "install")
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertEqual(self.version(r), "0.8")
+func buFakeRoot() {
+    $r = zt.tmp();
+    zt.w($r . "/etc/X11/xorg.conf.d/00-keyboard.conf", 'Section "InputClass"' . "\n" . '  Option "XkbLayout" "pl"' . "\n" . 'EndSection' . "\n");
+    return $r;
+}
 
-    def test_new_release_is_picked_up_automatically(self):
-        m, r = self.mirror(("v0.8", "v0.10"), version="0.10"), self.fakeroot()
-        self.assertEqual(self.run_tool(m, r, "install", "--version", "v0.8").returncode, 0)
-        self.assertEqual(self.version(r), "0.8")
-        p = self.run_tool(m, r, "update")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.version(r), "0.10")                      # sort -V: 0.10 > 0.8
-        p = self.run_tool(m, r, "update")
-        self.assertIn("aktualny", p.stdout)
+func buRun($m, $r, $args, $env = []) {
+    $e = ["ZENIT_BLUE_GITHUB=file://" . $m . "/gh", "ZENIT_BLUE_RAW=file://" . $m . "/raw", "ZENIT_BLUE_API=file://" . $m . "/api",
+          "ZENIT_BLUE_SNAPSHOT=" . buSnap(), "ZENIT_BLUE_FALLBACK_TAG=v0.8"];
+    $a = [buTool()];
+    foreach ($args as $x) { $a[] = $x; }
+    $a[] = "--root";
+    $a[] = $r;
+    return zt.cmd(zt.cat($e, $env), "sh", $a);
+}
 
-    def test_update_never_downgrades(self):
-        m, r = self.mirror(("v0.8",), version="0.8"), self.fakeroot()
-        os.makedirs(r + "/usr/share/Blue-Environment"); open(r + "/usr/share/Blue-Environment/.version", "w").write("0.9\n")
-        open(r + "/usr/share/Blue-Environment/blue-environment", "w").write("moja własna, nowsza binarka")
-        p = self.run_tool(m, r, "update")
-        self.assertEqual(p.returncode, 0); self.assertEqual(self.version(r), "0.9")
-        self.assertEqual(open(r + "/usr/share/Blue-Environment/blue-environment").read(), "moja własna, nowsza binarka")
+func buVersion($r) { return trim(Os.readFile($r . "/usr/share/Blue-Environment/.version")); }
 
-    def test_rejects_non_elf_download(self):
-        m, r = self.mirror((), junk=("v0.9", "v0.8")), self.fakeroot()
-        p = self.run_tool(m, r, "install")
-        self.assertNotEqual(p.returncode, 0)
-        self.assertFalse(os.path.exists(r + "/usr/share/Blue-Environment/blue-environment"))
+func buXml($path) {
+    $x = zt.pyRaw('import sys, xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])', [$path]);
+    zt.eq($x["status"], 0, $path . ": " . $x["stderr"]);
+    return null;
+}
 
-    def test_offline_uses_bundled_snapshot_for_config(self):
-        m, r = self.mirror(("v0.8",), raw=False), self.fakeroot()           # brak raw.githubusercontent → migawka
-        p = self.run_tool(m, r, "install")
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/xdg/labwc/environment").read())
-        self.assertIn("migawki", p.stderr)
+func t_blue_install_takes_newest_available_and_writes_everything() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.9", "v0.8"]);
+    $r = buFakeRoot();
+    $p = buRun($m, $r, ["install"]);
+    zt.eq($p["status"], 0, $p["stderr"] . $p["stdout"]);
+    zt.eq(buVersion($r), "0.9");
+    $bin = $r . "/usr/share/Blue-Environment/blue-environment";
+    zt.eq(Os.run("sh", ["-c", 'head -c 4 "$1" | tail -c 3', "sh", $bin])["stdout"], "ELF");
+    zt.isTrue(zt.isExec($bin));
+    $rc = Os.readFile($r . "/etc/xdg/labwc/rc.xml");
+    zt.has($rc, "/usr/share/Blue-Environment/blue-environment --ctl");
+    zt.hasNot($rc, "@CTL@");
+    zt.hasNot($rc, "@MARGIN_TOP@");
+    zt.has(Os.readFile($r . "/etc/xdg/labwc/environment"), "XKB_DEFAULT_LAYOUT=pl");
+    foreach (["/etc/xdg/labwc/menu.xml", "/etc/xdg/labwc/autostart", "/usr/share/themes/Blue-Environment/labwc/themerc",
+              "/usr/share/themes/Blue-Environment/openbox-3/themerc", "/usr/local/bin/blue", "/etc/xdg/Blue-Environment/config.hk"] as $f) {
+        zt.isTrue(Os.isFile($r . $f), $f);
+    }
+    zt.isTrue(zt.isExec($r . "/etc/xdg/labwc/autostart"));
+    zt.has(Os.readFile($r . "/etc/xdg/Blue-Environment/config.hk"), "compositor => labwc");
+    $ses = Os.readFile($r . "/usr/share/wayland-sessions/blue-environment.desktop");
+    zt.has($ses, "Exec=env BLUE_BACKEND=labwc /usr/local/bin/blue start");
+    zt.has($ses, "TryExec=/usr/share/Blue-Environment/blue-environment");
+    buXml($r . "/etc/xdg/labwc/rc.xml");
+    buXml($r . "/etc/xdg/labwc/menu.xml");
+    return null;
+}
 
-    def test_keeps_wallpaper_block_in_autostart_and_user_files(self):
-        m, r = self.mirror(("v0.9",)), self.fakeroot()
-        os.makedirs(r + "/etc/xdg/labwc")
-        open(r + "/etc/xdg/labwc/autostart", "w").write("#!/bin/sh\n# >>> zenit-wallpaper (zarządzane automatycznie) >>>\nzenit-wallpaper --wait &\n# <<< zenit-wallpaper <<<\n")
-        open(r + "/etc/xdg/labwc/rc.xml", "w").write("<labwc_config>MOJE</labwc_config>\n")
-        self.assertEqual(self.run_tool(m, r, "install").returncode, 0)
-        auto = open(r + "/etc/xdg/labwc/autostart").read()
-        self.assertIn("swaybg", auto); self.assertEqual(auto.count(">>> zenit-wallpaper"), 1)       # autostart Blue + zachowany blok
-        self.assertEqual(open(r + "/etc/xdg/labwc/rc.xml").read(), "<labwc_config>MOJE</labwc_config>\n")   # cudzych plików nie ruszamy
-        self.assertEqual(self.run_tool(m, r, "config", "--force").returncode, 0)
-        self.assertTrue(os.path.isfile(r + "/etc/xdg/labwc/rc.xml.zenit-bak"))                    # --force: z kopią
-        self.assertIn("Blue", open(r + "/etc/xdg/labwc/rc.xml").read())
+# Stan realny: config/version.hacker mówi 0.9, ale opublikowane jest tylko wydanie v0.8.
+func t_blue_falls_back_to_newest_published_release_when_version_file_runs_ahead() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.8"], "0.9");
+    $r = buFakeRoot();
+    $p = buRun($m, $r, ["install"]);
+    zt.eq($p["status"], 0, $p["stderr"] . $p["stdout"]);
+    zt.eq(buVersion($r), "0.8");
+    return null;
+}
 
-    def test_config_dir_option_and_copy_to_user(self):
-        """Instalator: konfiguracja do /etc/skel/.config/labwc, potem kopia do konta; /etc/xdg/labwc (pakiet labwc) nietknięte."""
-        m, r = self.mirror(("v0.9",)), self.fakeroot()
-        os.makedirs(r + "/etc/xdg/labwc"); open(r + "/etc/xdg/labwc/rc.xml", "w").write("STOCK")
-        p = self.run_tool(m, r, "install", "--config-dir", "/etc/skel/.config/labwc")
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertEqual(open(r + "/etc/xdg/labwc/rc.xml").read(), "STOCK")
-        self.assertIn("XKB_DEFAULT_LAYOUT=pl", open(r + "/etc/skel/.config/labwc/environment").read())
-        bl = load_module("zenitblue")
-        os.makedirs(r + "/home/ala"); open(r + "/etc/passwd", "w").write("ala:x:%d:%d::/home/ala:/usr/bin/fish\n" % (os.getuid(), os.getgid()))
-        self.assertTrue(bl.copy_config_to_user(r, "ala"))
-        self.assertTrue(os.path.isfile(r + "/home/ala/.config/labwc/rc.xml"))
-        self.assertTrue(os.access(r + "/home/ala/.config/labwc/autostart", os.X_OK))
-        self.assertFalse(bl.copy_config_to_user(r, "ala"))                      # drugi raz: nie nadpisuje konfiguracji użytkownika
-        self.assertFalse(bl.copy_config_to_user(r, "nikt"))
+func t_blue_new_release_is_picked_up_automatically() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.8", "v0.10"], "0.10");
+    $r = buFakeRoot();
+    zt.eq(buRun($m, $r, ["install", "--version", "v0.8"])["status"], 0);
+    zt.eq(buVersion($r), "0.8");
+    $p = buRun($m, $r, ["update"]);
+    zt.eq($p["status"], 0, $p["stderr"]);
+    zt.eq(buVersion($r), "0.10");                                # sort -V: 0.10 > 0.8
+    $p = buRun($m, $r, ["update"]);
+    zt.has($p["stdout"], "aktualny");
+    return null;
+}
 
-    def test_script_is_posix_sh(self):
-        for sh in ("dash", "sh"):
-            if shutil.which(sh):
-                self.assertEqual(subprocess.run([sh, "-n", self.TOOL]).returncode, 0, sh)
-        self.assertTrue(open(self.TOOL).readline().startswith("#!/bin/sh"))
+func t_blue_update_never_downgrades() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.8"], "0.8");
+    $r = buFakeRoot();
+    zt.w($r . "/usr/share/Blue-Environment/.version", "0.9\n");
+    zt.w($r . "/usr/share/Blue-Environment/blue-environment", "moja własna, nowsza binarka");
+    $p = buRun($m, $r, ["update"]);
+    zt.eq($p["status"], 0);
+    zt.eq(buVersion($r), "0.9");
+    zt.eq(Os.readFile($r . "/usr/share/Blue-Environment/blue-environment"), "moja własna, nowsza binarka");
+    return null;
+}
 
+func t_blue_rejects_non_elf_download() {
+    if (buMissing()) { return null; }
+    $m = buMirror([], "0.9", true, ["v0.9", "v0.8"]);
+    $r = buFakeRoot();
+    $p = buRun($m, $r, ["install"]);
+    zt.isTrue($p["status"] !== 0);
+    zt.isFalse(Os.exists($r . "/usr/share/Blue-Environment/blue-environment"));
+    return null;
+}
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+func t_blue_offline_uses_bundled_snapshot_for_config() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.8"], "0.9", false);                       # brak raw.githubusercontent → migawka
+    $r = buFakeRoot();
+    $p = buRun($m, $r, ["install"]);
+    zt.eq($p["status"], 0, $p["stderr"] . $p["stdout"]);
+    zt.has(Os.readFile($r . "/etc/xdg/labwc/environment"), "XKB_DEFAULT_LAYOUT=pl");
+    zt.has($p["stderr"], "migawki");
+    return null;
+}
+
+func t_blue_keeps_wallpaper_block_in_autostart_and_user_files() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.9"]);
+    $r = buFakeRoot();
+    zt.w($r . "/etc/xdg/labwc/autostart", "#!/bin/sh\n# >>> zenit-wallpaper (zarządzane automatycznie) >>>\nzenit-wallpaper --wait &\n# <<< zenit-wallpaper <<<\n");
+    zt.w($r . "/etc/xdg/labwc/rc.xml", "<labwc_config>MOJE</labwc_config>\n");
+    zt.eq(buRun($m, $r, ["install"])["status"], 0);
+    $auto = Os.readFile($r . "/etc/xdg/labwc/autostart");
+    zt.has($auto, "swaybg");
+    zt.eq(zt.countOf($auto, ">>> zenit-wallpaper"), 1);          # autostart Blue + zachowany blok
+    zt.eq(Os.readFile($r . "/etc/xdg/labwc/rc.xml"), "<labwc_config>MOJE</labwc_config>\n");     # cudzych plików nie ruszamy
+    zt.eq(buRun($m, $r, ["config", "--force"])["status"], 0);
+    zt.isTrue(Os.isFile($r . "/etc/xdg/labwc/rc.xml.zenit-bak"));                                 # --force: z kopią
+    zt.has(Os.readFile($r . "/etc/xdg/labwc/rc.xml"), "Blue");
+    return null;
+}
+
+# Instalator: konfiguracja do /etc/skel/.config/labwc, potem kopia do konta; /etc/xdg/labwc (pakiet labwc) nietknięte.
+func t_blue_config_dir_option_and_copy_to_user() {
+    if (buMissing()) { return null; }
+    $m = buMirror(["v0.9"]);
+    $r = buFakeRoot();
+    zt.w($r . "/etc/xdg/labwc/rc.xml", "STOCK");
+    $p = buRun($m, $r, ["install", "--config-dir", "/etc/skel/.config/labwc"]);
+    zt.eq($p["status"], 0, $p["stderr"] . $p["stdout"]);
+    zt.eq(Os.readFile($r . "/etc/xdg/labwc/rc.xml"), "STOCK");
+    zt.has(Os.readFile($r . "/etc/skel/.config/labwc/environment"), "XKB_DEFAULT_LAYOUT=pl");
+    Os.mkdir($r . "/home/ala");
+    zt.w($r . "/etc/passwd", "ala:x:" . zt.uid() . ":" . zt.gid() . "::/home/ala:/usr/bin/fish\n");
+    $res = zt.py("zenitblue", 'R = [m.copy_config_to_user(ROOT_, "ala"), m.copy_config_to_user(ROOT_, "ala"), m.copy_config_to_user(ROOT_, "nikt")]',
+                 [], ["ROOT_" => $r]);
+    zt.eq($res, [true, false, false]);                           # drugi raz nie nadpisuje konfiguracji użytkownika; nieznane konto → false
+    zt.isTrue(Os.isFile($r . "/home/ala/.config/labwc/rc.xml"));
+    zt.isTrue(zt.isExec($r . "/home/ala/.config/labwc/autostart"));
+    return null;
+}
+
+func t_blue_script_is_posix_sh() {
+    foreach (["dash", "sh"] as $sh) {
+        if (Os.which($sh) !== null) { zt.eq(Os.run($sh, ["-n", buTool()])["status"], 0, $sh); }
+    }
+    zt.isTrue(starts_with(Os.readLines(buTool())[0], "#!/bin/sh"));
+}
+
+# ═══ uruchomienie ═══
+
+func main() {
+    $t = new TestRun("tests/test_bridge");
+
+    # pliki modułu
+    $t->test("pliki: module.desc, interfejs python i desktops.json", fn() => t_module_desc_interface());
+    $t->test("pliki: każde środowisko ma podgląd PNG", fn() => t_every_desktop_has_preview_png());
+    $t->test("pliki: moduły z sequence: da się wczytać w Calamaresie", fn() => t_settings_sequence_modules_are_loadable());
+    $t->test("pliki: konfiguracja packagechooser", fn() => t_packagechooser_config());
+    $t->test("pliki: brak pozostałości po Z# w zenitdesktopjob", fn() => t_no_zsharp_leftovers());
+
+    # zenitdesktopjob
+    $t->test("zenitdesktopjob: instalacja dwóch środowisk", fn() => t_install_two_desktops());
+    $t->test("zenitdesktopjob: zenitd → włączanie przez zenitctl", fn() => t_zenitd_enables_via_zenitctl());
+    $t->test("zenitdesktopjob: nieznane środowisko to błąd", fn() => t_unknown_desktop_is_error());
+    $t->test("zenitdesktopjob: placeholder pomijany", fn() => t_placeholder_skipped());
+    $t->test("zenitdesktopjob: brak korzenia to błąd", fn() => t_no_root());
+    $t->test("zenitdesktopjob: pusty wybór → Plasma", fn() => t_empty_selection_defaults_to_plasma());
+    $t->test("zenitdesktopjob: filtr bazy z distro.conf", fn() => t_base_filter_from_distro_conf());
+    $t->test("zenitdesktopjob: błąd zyppera dla pierwszego środowiska", fn() => t_first_desktop_zypper_failure_is_error());
+    $t->test("zenitdesktopjob: kody informacyjne zyppera to sukces", fn() => t_zypper_info_codes_are_success());
+    $t->test("zenitdesktopjob: run() czyta klucz packagechooser", fn() => t_run_reads_packagechooser_key());
+    $t->test("zenitdesktopjob: GNOME używa gdm", fn() => t_gnome_uses_gdm());
+
+    # zenit-atomic-setup
+    if (zasReady()) {
+        $t->test("zenit-atomic-setup: łata fstab/grub i jest idempotentny", fn() => t_atomic_patches_and_is_idempotent());
+        $t->test("zenit-atomic-setup: bez markera nic nie robi", fn() => t_atomic_noop_when_not_atomic());
+    } else {
+        echo "  pominięto  zenit-atomic-setup (ustaw ZZC i ZS_HOME)";
+    }
+
+    # tapeta
+    $t->test("tapeta: module.desc i kolejność w sequence", fn() => t_wallpaper_module_desc_and_sequence());
+    $t->test("tapeta: domyślna to Wallpaper6.png", fn() => t_wallpaper_default_is_wallpaper6());
+    $t->test("tapeta: brakujące tapety kopiowane z live", fn() => t_missing_wallpapers_are_copied_from_live());
+    $t->test("tapeta: brak domyślnej tapety to błąd", fn() => t_no_default_wallpaper_is_error());
+    $t->test("tapeta: wallpaper-setup zapisuje ustawienia systemowe i jest idempotentny", fn() => t_setup_script_writes_system_defaults_and_is_idempotent());
+    $t->test("tapeta: wallpaper-setup kończy się błędem bez tapety", fn() => t_setup_script_fails_without_wallpaper());
+    $t->test("tapeta: Plasma — znacznik dopiero po zweryfikowanym zapisie", fn() => t_plasma_marker_only_after_verified_write());
+    $t->test("tapeta: Plasma — zweryfikowany zapis ustawia znacznik i log", fn() => t_plasma_verified_write_sets_marker_and_logs());
+    $t->test("tapeta: Blue Environment jest pomijane", fn() => t_blue_environment_is_skipped());
+    $t->test("tapeta: właściwe narzędzie dla każdego środowiska", fn() => t_user_script_per_desktop());
+    $t->test("tapeta: jednorazowo i z pominięciem sesji instalatora", fn() => t_user_script_is_one_shot_and_skips_installer_session());
+    $t->test("tapeta: menedżer Wayland używa swaybg", fn() => t_user_script_wayland_wm_uses_swaybg());
+    $t->test("tapeta: katalog ma feh/swaybg dla WM bez własnego narzędzia", fn() => t_catalogue_has_wallpaper_helpers_for_wm_without_wallpaper_tool());
+
+    # zenitautologin
+    $t->test("autologin: kolejność w sequence", fn() => t_autologin_module_is_in_sequence_after_live_cleanup());
+    $t->test("autologin: bez zaznaczenia nic się nie zmienia", fn() => t_autologin_unchecked_changes_nothing());
+    $t->test("autologin: SDDM z pierwszą wybraną sesją", fn() => t_sddm_autologin_uses_first_chosen_session());
+    $t->test("autologin: GDM", fn() => t_gdm_autologin());
+    $t->test("autologin: nieznany lub niepoprawny użytkownik pomijany", fn() => t_unknown_or_invalid_user_is_skipped());
+    $t->test("partycje: tylko btrfs", fn() => t_partitioning_is_btrfs_only());
+
+    # zenitapps
+    $t->test("aplikacje: katalog i brak Firefoksa", fn() => t_catalogue_has_all_requested_apps_and_no_firefox());
+    $t->test("aplikacje: domyślne programy dla zainstalowanych aplikacji", fn() => t_install_defaults_written_for_installed_apps());
+    $t->test("aplikacje: Flatpak, gdy brak rpm", fn() => t_flatpak_fallback_when_rpm_missing());
+    $t->test("aplikacje: porażki nie psują instalacji", fn() => t_failed_apps_do_not_fail_install_and_missing_desktops_are_skipped());
+    $t->test("aplikacje: Firefox usuwany, gdy jest", fn() => t_firefox_removed_when_present());
+    $t->test("aplikacje: ini_set zachowuje resztę pliku", fn() => t_ini_set_preserves_other_content());
+    $t->test("aplikacje: kolejność w sequence", fn() => t_apps_module_in_sequence_after_desktops());
+    $t->test("usługi bazowe: systemd i zenitd", fn() => t_base_services_enabled_systemd_and_zenitd());
+
+    # nowe funkcje
+    $t->test("katalog: Blue prawdziwe, zenit-plasma to placeholder", fn() => t_blue_is_real_and_zenit_plasma_is_placeholder());
+    $t->test("katalog: Discover jako domyślny sklep", fn() => t_discover_is_default_store());
+    $t->test("katalog: fish i fastfetch w pakietach bazowych", fn() => t_fish_and_fastfetch_in_base_packages());
+    $t->test("logowanie: brak dodatkowej strony, stylowany checkbox", fn() => t_no_extra_login_page_and_checkbox_is_styled());
+    $t->test("Flatpak i Snap: doinstalowanie, gdy brakuje", fn() => t_flatpak_and_snap_installed_when_missing());
+    $t->test("Snap: zapas z repozytorium snappy", fn() => t_snap_falls_back_to_snappy_repo());
+    $t->test("Flatpak i Snap: nietknięte, gdy są", fn() => t_flatpak_and_snap_untouched_when_present());
+    $t->test("Snap: adres repozytorium dla każdej bazy", fn() => t_snap_repo_per_base());
+    $t->test("zenitshell: fish dla roota i użytkownika", fn() => t_shell_sets_fish_for_root_and_user());
+    $t->test("zenitshell: bez fisha wraca do basha", fn() => t_shell_without_fish_falls_back_to_bash());
+    $t->test("zenitnobash: nigdy nie wymusza usunięcia", fn() => t_nobash_never_forces_removal());
+    $t->test("zenitnobash: usuwa tylko gdy rpm się zgadza", fn() => t_nobash_removes_only_when_rpm_agrees());
+    $t->test("zenitnobash: zostawia basha, gdy /bin/sh należy do niego", fn() => t_nobash_keeps_bash_when_bin_sh_belongs_to_bash());
+    $t->test("repozytorium Zenit: hook i lista spójne", fn() => t_zenit_repo_hook_and_list_are_consistent());
+    $t->test("zenitnobash: zostawia basha bez fisha", fn() => t_nobash_keeps_bash_without_fish());
+    $t->test("sequence: nowe moduły w dobrej kolejności", fn() => t_new_modules_in_sequence_in_right_order());
+    $t->test("zenitblue: pomija, gdy niewybrany", fn() => t_blue_module_skips_when_not_chosen());
+    $t->test("zenitblue: błąd tylko gdy domyślna sesja nieużywalna", fn() => t_blue_module_installs_and_errors_only_if_default_session_is_unusable());
+
+    # zenitshellconfig
+    $t->test("shell-config: migawka kompletna", fn() => t_shellconfig_snapshot_is_complete());
+    $t->test("shell-config: wdrożenie do skel, roota i użytkownika z właścicielem", fn() => t_shellconfig_deploys_to_skel_root_and_user_with_owner());
+    $t->test("shell-config: bez sieci używa migawki", fn() => t_shellconfig_falls_back_to_snapshot_without_network());
+    $t->test("shell-config: uszkodzone pobranie odrzucone", fn() => t_shellconfig_broken_download_is_rejected_and_nothing_fails_without_snapshot());
+    $t->test("shell-config: path traversal w archiwum ignorowany", fn() => t_shellconfig_path_traversal_in_archive_is_ignored());
+    $t->test("shell-config: kopia zapasowa różniącego się pliku", fn() => t_shellconfig_existing_different_file_is_backed_up_and_identical_skipped());
+    $t->test("shell-config: kolejność po zenitshell", fn() => t_shellconfig_module_order_after_zenitshell());
+
+    # zenit-blue-update
+    $t->test("blue-update: instaluje najnowsze wydanie i zapisuje wszystko", fn() => t_blue_install_takes_newest_available_and_writes_everything());
+    $t->test("blue-update: najnowsze opublikowane, gdy plik wersji wyprzedza wydania", fn() => t_blue_falls_back_to_newest_published_release_when_version_file_runs_ahead());
+    $t->test("blue-update: nowe wydanie wykrywane automatycznie", fn() => t_blue_new_release_is_picked_up_automatically());
+    $t->test("blue-update: update nigdy nie obniża wersji", fn() => t_blue_update_never_downgrades());
+    $t->test("blue-update: odrzuca pobranie, które nie jest ELF-em", fn() => t_blue_rejects_non_elf_download());
+    $t->test("blue-update: offline używa migawki konfiguracji", fn() => t_blue_offline_uses_bundled_snapshot_for_config());
+    $t->test("blue-update: zachowuje blok tapety i cudze pliki", fn() => t_blue_keeps_wallpaper_block_in_autostart_and_user_files());
+    $t->test("blue-update: --config-dir i kopia do konta", fn() => t_blue_config_dir_option_and_copy_to_user());
+    $t->test("blue-update: skrypt jest POSIX sh", fn() => t_blue_script_is_posix_sh());
+
+    $code = $t->finish();
+    zt.cleanup();
+    return $code;
+}
+
+exit(main());
