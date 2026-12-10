@@ -1,255 +1,330 @@
-#!/usr/bin/env python3
+#!/usr/bin/zsi
 # Testy modułu Calamares zenitbootloader (dist/etc/calamares/modules/zenitbootloader/main.py) bez Calamaresa.
-#   python3 tests/test_bootloader.py
-# Podstawia atrapę `chroot` (zapisuje wywołania; zachowanie sterowane plikiem reguł) i atrapy funkcji hosta.
-import importlib.util, os, shutil, stat, sys, tempfile, unittest
+#   zsi tests/test_bootloader.zsharp
+# Moduł jest w Pythonie (wymóg Calamaresa), więc każdy przypadek ładuje go sterownikiem z tests/zt.zsharp: zt.py() podstawia
+# atrapy (`target_call`, `host_call`, `is_mounted`, ...) i zwraca wynik jako JSON. Fixtury i asercje są w Z#.
+import Std.Os;
+import Std.Path;
+import Std.Json;
+import Std.Test;
+import ./zt;
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MOD = os.path.join(ROOT, "dist/etc/calamares/modules/zenitbootloader")
+# Python podstawiany przed każdym przypadkiem: atrapa chroot zapisuje wywołania; zachowanie sterowane listą reguł
+# [fragment polecenia, kod, wyjście] (pierwsza pasująca wygrywa).
+func pre() {
+    return 'calls = []
+host = []
+def fake_call(root, cmd):
+    line = " ".join(cmd)
+    calls.append(line)
+    for frag, code, out in RULES:
+        if frag in line:
+            return code, out
+    return 0, ""
+m.target_call = fake_call
+m.host_call = lambda cmd: (host.append(" ".join(cmd)) or (0, ""))
+m.is_mounted = lambda p: p.endswith("/boot/efi")
+m.ensure_efivars = lambda root, mounted=None: True
+m.secure_boot_enabled = lambda: False
+m.efi_target = lambda: "x86_64-efi"
+m.register_boot_entry = lambda *a, **k: calls.append("register")
+';
+}
 
+# Atrapa korzenia docelowego systemu (jak setUp w oryginale).
+func bootRoot() {
+    $root = zt.tmp();
+    Os.mkdir($root . "/boot/efi");
+    Os.mkdir($root . "/usr/sbin");
+    Os.mkdir($root . "/usr/share/grub2/x86_64-efi");
+    foreach (["grub2-install", "efibootmgr"] as $t) { zt.touch($root . "/usr/sbin/" . $t); }
+    return $root;
+}
 
-def load(path):
-    spec = importlib.util.spec_from_file_location("zenit_bootloader", os.path.join(path, "main.py"))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+# Wykonuje $body (Python) po pre(); $body ma ustawić R = {"err": ..., "calls": calls}.
+func boot($root, $body, $rules = []) {
+    return zt.py("zenitbootloader", pre() . $body, [], ["ROOT_" => $root, "RULES" => $rules]);
+}
 
+func efi($root, $rules = []) {
+    return boot($root, 'err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls}
+', $rules);
+}
 
-class Files(unittest.TestCase):
-    def test_module_desc(self):
-        desc = open(os.path.join(MOD, "module.desc"), encoding="utf-8").read()
-        self.assertIn('interface: "python"', desc)
-        self.assertIn('script:    "main.py"', desc)
+# ── pliki ──
 
-    def test_settings_uses_zenitbootloader_not_builtin(self):
-        s = open(os.path.join(ROOT, "dist/etc/calamares/settings.conf"), encoding="utf-8").read()
-        seq = s[s.index("sequence:"):s.index("branding:")]
-        mods = [l.strip()[2:].split("#")[0].strip() for l in seq.splitlines() if l.strip().startswith("- ")]
-        self.assertIn("zenitbootloader", mods)
-        self.assertNotIn("bootloader", mods)
-        # kolejność: bootloader po initramfs i przed usługami
-        self.assertLess(mods.index("shellprocess@initramfs"), mods.index("zenitbootloader"))
-        self.assertLess(mods.index("zenitbootloader"), mods.index("services-systemd"))
+func t_module_desc() {
+    $desc = Os.readFile(zt.modpath("zenitbootloader") . "/module.desc");
+    zt.has($desc, 'interface: "python"');
+    zt.has($desc, 'script:    "main.py"');
+}
 
+func t_settings_uses_zenitbootloader_not_builtin() {
+    $seq = zt.settings();
+    $seq = substr($seq, zt.idx($seq, "sequence:"), zt.idx($seq, "branding:") - zt.idx($seq, "sequence:"));
+    $mods = [];
+    foreach (split($seq, "\n") as $l) {
+        $s = trim($l);
+        if (starts_with($s, "- ")) { $mods[] = zt.stripComment(substr($s, 2)); }
+    }
+    zt.has($mods, "zenitbootloader");
+    zt.hasNot($mods, "bootloader");
+    # kolejność: bootloader po initramfs i przed usługami
+    $pos = [];
+    foreach ($mods as $i => $mod) { $pos[$mod] = $i; }
+    zt.isTrue($pos["shellprocess@initramfs"] < $pos["zenitbootloader"], "initramfs przed zenitbootloader");
+    zt.isTrue($pos["zenitbootloader"] < $pos["services-systemd"], "zenitbootloader przed services-systemd");
+}
 
-class Run(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="zboot-")
-        cls.mod = load(MOD)
+# ── execute() ──
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+func t_happy_path_same_command_as_calamares() {
+    $res = efi(bootRoot());
+    zt.isNull($res["err"]);
+    zt.has($res["calls"], "grub2-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=zenit --force");
+    zt.eq(count(zt.filterStarts($res["calls"], "grub2-install")), 1);
+    zt.isTrue(zt.anyStarts($res["calls"], "grub2-mkconfig -o /boot/grub2/grub.cfg"));
+    zt.isFalse(zt.anyHas($res["calls"], "zypper"));
+}
 
-    def setUp(self):
-        m = self.mod
-        self.root = tempfile.mkdtemp(prefix="root-", dir=self.tmp)
-        os.makedirs(self.root + "/boot/efi")
-        os.makedirs(self.root + "/usr/sbin")
-        os.makedirs(self.root + "/usr/share/grub2/x86_64-efi")
-        for t in ("grub2-install", "efibootmgr"):
-            open(self.root + "/usr/sbin/" + t, "w").close()
-        self.calls = []
-        self.rules = {}                    # fragment polecenia -> (kod, wyjście)
-        self.host = []
-        self.saved = {k: getattr(m, k) for k in ("target_call", "host_call", "is_mounted", "ensure_efivars",
-                                                 "secure_boot_enabled", "efi_target", "register_boot_entry")}
+func t_missing_efibootmgr_is_installed_with_zypper() {
+    $root = bootRoot();
+    Os.remove($root . "/usr/sbin/efibootmgr");
+    $res = boot($root, 'def zypper_installs(root, cmd):
+    line = " ".join(cmd)
+    calls.append(line)
+    if "zypper" in line and "efibootmgr" in line:
+        open(ROOT_ + "/usr/sbin/efibootmgr", "w").close()
+    return 0, ""
+m.target_call = zypper_installs
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls,
+     "zypper": any("zypper" in c and c.endswith("efibootmgr") for c in calls),
+     "normal": any("--bootloader-id=zenit --force" in c and "--no-nvram" not in c for c in calls)}
+');
+    zt.isNull($res["err"]);
+    zt.isTrue($res["zypper"]);
+    zt.isTrue($res["normal"]);
+}
 
-        def fake_call(root, cmd):
-            line = " ".join(cmd)
-            self.calls.append(line)
-            for frag, res in self.rules.items():
-                if frag in line:
-                    return res
-            return 0, ""
-        m.target_call = fake_call
-        m.host_call = lambda cmd: (self.host.append(" ".join(cmd)) or (0, ""))
-        m.is_mounted = lambda p: p.endswith("/boot/efi")
-        m.ensure_efivars = lambda root, mounted=None: True
-        m.secure_boot_enabled = lambda: False
-        m.efi_target = lambda: "x86_64-efi"
-        m.register_boot_entry = lambda *a, **k: self.calls.append("register")
+func t_efibootmgr_unavailable_falls_back_to_no_nvram() {
+    $root = bootRoot();
+    Os.remove($root . "/usr/sbin/efibootmgr");
+    $res = efi($root, [["zypper", 104, "nie ma pakietu"]]);        # doinstalowanie się nie udało
+    zt.isNull($res["err"]);
+    $installs = zt.filterStarts($res["calls"], "grub2-install");
+    zt.eq(count($installs), 1);
+    zt.has($installs[0], "--no-nvram");
+}
 
-    def tearDown(self):
-        for k, v in self.saved.items():
-            setattr(self.mod, k, v)
+func t_error_code_1_retries_no_nvram_then_succeeds() {
+    $res = boot(bootRoot(), 'def rule(root, cmd):
+    line = " ".join(cmd)
+    calls.append(line)
+    if line.startswith("grub2-install") and "--no-nvram" not in line and "--removable" not in line:
+        return 1, "grub2-install: error: efibootmgr failed to register the boot entry"
+    return 0, ""
+m.target_call = rule
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls}
+');
+    zt.isNull($res["err"]);
+    $installs = zt.filterStarts($res["calls"], "grub2-install");
+    zt.eq(count($installs), 2);
+    zt.has($installs[1], "--no-nvram");
+    zt.has($res["calls"], "register");
+}
 
-    def efi(self):
-        return self.mod.execute(self.root, "efi")
+func t_all_attempts_fail_shows_real_output() {
+    $res = efi(bootRoot(), [["grub2-install", 1, "grub2-install: error: cannot find EFI directory."]]);
+    zt.notNull($res["err"]);
+    zt.has($res["err"][1], "cannot find EFI directory");
+    zt.has($res["err"][1], "--removable");
+    zt.eq(count(zt.filterStarts($res["calls"], "grub2-install")), 3);
+    zt.isFalse(zt.anyStarts($res["calls"], "grub2-mkconfig"));
+}
 
-    def test_happy_path_same_command_as_calamares(self):
-        self.assertIsNone(self.efi())
-        self.assertIn("grub2-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=zenit --force",
-                      self.calls)
-        self.assertEqual([c for c in self.calls if c.startswith("grub2-install")].__len__(), 1)
-        self.assertTrue(any(c.startswith("grub2-mkconfig -o /boot/grub2/grub.cfg") for c in self.calls))
-        self.assertFalse(any("zypper" in c for c in self.calls))
+func t_removable_is_last_resort() {
+    $res = boot(bootRoot(), 'def rule(root, cmd):
+    line = " ".join(cmd)
+    calls.append(line)
+    return (0, "") if "--removable" in line or not line.startswith("grub2-install") else (1, "boom")
+m.target_call = rule
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls}
+');
+    zt.isNull($res["err"]);
+    zt.isTrue(zt.anyHas($res["calls"], "--removable"));
+}
 
-    def test_missing_efibootmgr_is_installed_with_zypper(self):
-        os.remove(self.root + "/usr/sbin/efibootmgr")
-        calls = self.calls
+func t_esp_not_mounted_is_clear_error() {
+    $res = boot(bootRoot(), 'm.is_mounted = lambda p: False
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls}
+');
+    zt.notNull($res["err"]);
+    zt.has($res["err"][1], "/boot/efi");
+    zt.eq(count($res["calls"]), 0);
+}
 
-        def zypper_installs(root, cmd):
-            line = " ".join(cmd)
-            calls.append(line)
-            if "zypper" in line and "efibootmgr" in line:
-                open(self.root + "/usr/sbin/efibootmgr", "w").close()
-            return 0, ""
-        self.mod.target_call = zypper_installs
-        self.assertIsNone(self.efi())
-        self.assertTrue(any("zypper" in c and c.endswith("efibootmgr") for c in self.calls))
-        self.assertTrue(any("--bootloader-id=zenit --force" in c and "--no-nvram" not in c for c in self.calls))
+func t_missing_grub_modules_installed() {
+    $root = bootRoot();
+    Os.removeAll($root . "/usr/share/grub2");
+    $res = boot($root, 'def rule(root, cmd):
+    line = " ".join(cmd)
+    calls.append(line)
+    if "zypper" in line and "grub2-x86_64-efi" in line:
+        os.makedirs(ROOT_ + "/usr/share/grub2/x86_64-efi")
+    return 0, ""
+m.target_call = rule
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls, "zypper": any("zypper" in c and c.endswith("grub2-x86_64-efi") for c in calls)}
+');
+    zt.isNull($res["err"]);
+    zt.isTrue($res["zypper"]);
+}
 
-    def test_efibootmgr_unavailable_falls_back_to_no_nvram(self):
-        os.remove(self.root + "/usr/sbin/efibootmgr")
-        self.rules = {"zypper": (104, "nie ma pakietu")}          # doinstalowanie się nie udało
-        self.assertIsNone(self.efi())
-        installs = [c for c in self.calls if c.startswith("grub2-install")]
-        self.assertEqual(len(installs), 1)
-        self.assertIn("--no-nvram", installs[0])
+func t_missing_grub_modules_and_no_network_is_error() {
+    $root = bootRoot();
+    Os.removeAll($root . "/usr/share/grub2");
+    $res = efi($root, [["zypper", 7, ""]]);
+    zt.notNull($res["err"]);
+    zt.has($res["err"][1], "grub2-x86_64-efi");
+}
 
-    def test_error_code_1_retries_no_nvram_then_succeeds(self):
-        def rule(root, cmd):
-            line = " ".join(cmd)
-            self.calls.append(line)
-            if line.startswith("grub2-install") and "--no-nvram" not in line and "--removable" not in line:
-                return 1, "grub2-install: error: efibootmgr failed to register the boot entry"
-            return 0, ""
-        self.mod.target_call = rule
-        self.assertIsNone(self.efi())
-        installs = [c for c in self.calls if c.startswith("grub2-install")]
-        self.assertEqual(len(installs), 2)
-        self.assertIn("--no-nvram", installs[1])
-        self.assertIn("register", self.calls)
+func t_mkconfig_failure_is_error() {
+    $res = efi(bootRoot(), [["grub2-mkconfig", 1, "mkconfig boom"]]);
+    zt.notNull($res["err"]);
+    zt.has($res["err"][1], "mkconfig boom");
+}
 
-    def test_all_attempts_fail_shows_real_output(self):
-        self.rules = {"grub2-install": (1, "grub2-install: error: cannot find EFI directory.")}
-        err = self.efi()
-        self.assertIsNotNone(err)
-        self.assertIn("cannot find EFI directory", err[1])
-        self.assertIn("--removable", err[1])
-        self.assertEqual(len([c for c in self.calls if c.startswith("grub2-install")]), 3)
-        self.assertFalse(any(c.startswith("grub2-mkconfig") for c in self.calls))
+func t_secure_boot_runs_shim_install() {
+    $root = bootRoot();
+    zt.touch($root . "/usr/sbin/shim-install");
+    $res = boot($root, 'm.secure_boot_enabled = lambda: True
+err = m.execute(ROOT_, "efi")
+R = {"err": err, "calls": calls}
+');
+    zt.isNull($res["err"]);
+    zt.has($res["calls"], "shim-install --config-file=/boot/grub2/grub.cfg");
+}
 
-    def test_removable_is_last_resort(self):
-        def rule(root, cmd):
-            line = " ".join(cmd)
-            self.calls.append(line)
-            return (0, "") if "--removable" in line or not line.startswith("grub2-install") else (1, "boom")
-        self.mod.target_call = rule
-        self.assertIsNone(self.efi())
-        self.assertTrue(any("--removable" in c for c in self.calls))
+func t_bios() {
+    $root = bootRoot();
+    Os.mkdir($root . "/usr/share/grub2/i386-pc");
+    $res = boot($root, 'err = m.execute(ROOT_, "bios", "/dev/sda")
+R = {"err": err, "calls": calls}
+');
+    zt.isNull($res["err"]);
+    zt.has($res["calls"], "grub2-install --target=i386-pc --force /dev/sda");
+    zt.isTrue(zt.anyStarts($res["calls"], "grub2-mkconfig"));
+}
 
-    def test_esp_not_mounted_is_clear_error(self):
-        self.mod.is_mounted = lambda p: False
-        err = self.efi()
-        self.assertIsNotNone(err)
-        self.assertIn("/boot/efi", err[1])
-        self.assertFalse(self.calls)
+func t_bios_without_device_is_error() {
+    $res = boot(bootRoot(), 'err = m.execute(ROOT_, "bios", None)
+R = {"err": err, "calls": calls}
+');
+    zt.notNull($res["err"]);
+}
 
-    def test_missing_grub_modules_installed(self):
-        shutil.rmtree(self.root + "/usr/share/grub2")
-        calls = self.calls
+func t_no_root() {
+    $res = boot(bootRoot(), 'err = m.execute("", "efi")
+R = {"err": err, "calls": calls}
+');
+    zt.notNull($res["err"]);
+}
 
-        def rule(root, cmd):
-            line = " ".join(cmd)
-            calls.append(line)
-            if "zypper" in line and "grub2-x86_64-efi" in line:
-                os.makedirs(self.root + "/usr/share/grub2/x86_64-efi")
-            return 0, ""
-        self.mod.target_call = rule
-        self.assertIsNone(self.efi())
-        self.assertTrue(any("zypper" in c and c.endswith("grub2-x86_64-efi") for c in self.calls))
+# ── funkcje pomocnicze ──
 
-    def test_missing_grub_modules_and_no_network_is_error(self):
-        shutil.rmtree(self.root + "/usr/share/grub2")
-        self.rules = {"zypper": (7, "")}
-        err = self.efi()
-        self.assertIsNotNone(err)
-        self.assertIn("grub2-x86_64-efi", err[1])
+func t_efi_id_from_distro_conf_and_sanitised() {
+    $res = zt.py("zenitbootloader", 'R = [m.efi_id({"BOOTLOADER_ID": "zenit-leap"}), m.efi_id({"BOOTLOADER_ID": "ze nit/;x"}), m.efi_id({})]');
+    zt.eq($res, ["zenit-leap", "zenitx", "zenit"]);
+}
 
-    def test_mkconfig_failure_is_error(self):
-        self.rules = {"grub2-mkconfig": (1, "mkconfig boom")}
-        err = self.efi()
-        self.assertIsNotNone(err)
-        self.assertIn("mkconfig boom", err[1])
+func t_read_distro_conf() {
+    $p = zt.tmp() . "/d.conf";
+    zt.w($p, '# c' . "\n" . 'BOOTLOADER_ID="zenit"' . "\n" . 'DISTRO_NAME="Zenit Linux"' . "\n");
+    $res = zt.py("zenitbootloader", 'R = m.read_distro_conf(P)', [], ["P" => $p]);
+    zt.eq($res, ["BOOTLOADER_ID" => "zenit", "DISTRO_NAME" => "Zenit Linux"]);
+}
 
-    def test_secure_boot_runs_shim_install(self):
-        open(self.root + "/usr/sbin/shim-install", "w").close()
-        self.mod.secure_boot_enabled = lambda: True
-        self.assertIsNone(self.efi())
-        self.assertIn("shim-install --config-file=/boot/grub2/grub.cfg", self.calls)
+func t_install_efi_fallback_copies_image() {
+    $esp = zt.tmp() . "/esp";
+    zt.w($esp . "/EFI/zenit/grub.efi", "EFI!");
+    zt.w($esp . "/EFI/zenit/grub.cfg", "cfg");
+    $res = zt.py("zenitbootloader", 'R = [m.install_efi_fallback(ESP, "zenit", "x86_64-efi"), m.install_efi_fallback(ESP, "zenit", "x86_64-efi")]', [], ["ESP" => $esp]);
+    zt.eq($res, [true, true]);                                   # drugie wywołanie: idempotentne
+    zt.eq(Os.readFile($esp . "/EFI/BOOT/BOOTX64.EFI"), "EFI!");
+}
 
-    def test_bios(self):
-        os.makedirs(self.root + "/usr/share/grub2/i386-pc")
-        self.assertIsNone(self.mod.execute(self.root, "bios", "/dev/sda"))
-        self.assertIn("grub2-install --target=i386-pc --force /dev/sda", self.calls)
-        self.assertTrue(any(c.startswith("grub2-mkconfig") for c in self.calls))
+func t_install_efi_fallback_without_image() {
+    $esp = zt.tmp() . "/esp";
+    Os.mkdir($esp . "/EFI");
+    $res = zt.py("zenitbootloader", 'R = m.install_efi_fallback(ESP, "zenit", "x86_64-efi")', [], ["ESP" => $esp]);
+    zt.eq($res, false);
+}
 
-    def test_bios_without_device_is_error(self):
-        self.assertIsNotNone(self.mod.execute(self.root, "bios", None))
+func t_set_default_grub() {
+    $t = zt.tmp();
+    $p = $t . "/etc/default/grub";
+    zt.w($p, "GRUB_TIMEOUT=8\n");
+    $res = zt.py("zenitbootloader", 'm.set_default_grub(T, "Zenit Linux")
+a = open(T + "/etc/default/grub").read()
+m.set_default_grub(T, "Inna")
+b = open(T + "/etc/default/grub").read()
+R = [a, b]
+', [], ["T" => $t]);
+    zt.has($res[0], 'GRUB_DISTRIBUTOR="Zenit Linux"');
+    zt.has($res[0], "GRUB_TIMEOUT=8");
+    zt.has($res[1], 'GRUB_DISTRIBUTOR="Zenit Linux"');           # nie nadpisuje istniejącego
+    zt.hasNot($res[1], "Inna");
+}
 
-    def test_no_root(self):
-        self.assertIsNotNone(self.mod.execute("", "efi"))
+func t_run_reads_global_storage() {
+    $root = zt.tmp() . "/r";
+    Os.mkdir($root);
+    $res = zt.py("zenitbootloader", 'import types
+gs = {"rootMountPoint": ROOT_, "firmwareType": "bios", "bootLoader": {"installPath": "/dev/vda"}}
+seen = []
+m.execute = lambda r, fw, dev=None, sp=None: seen.append((r, fw, dev))
+m.libcalamares = types.SimpleNamespace(
+    globalstorage=types.SimpleNamespace(contains=lambda k: k in gs, value=lambda k: gs[k]),
+    job=types.SimpleNamespace(setprogress=lambda p: None),
+    utils=types.SimpleNamespace(debug=lambda x: None, warning=lambda x: None))
+m.run()
+R = seen
+', [], ["ROOT_" => $root]);
+    zt.eq($res, [[$root, "bios", "/dev/vda"]]);
+}
 
+func main() {
+    $t = new TestRun("tests/test_bootloader");
+    $t->test("pliki: module.desc", fn() => t_module_desc());
+    $t->test("pliki: settings.conf używa zenitbootloader zamiast wbudowanego", fn() => t_settings_uses_zenitbootloader_not_builtin());
+    $t->test("efi: ta sama komenda co Calamares", fn() => t_happy_path_same_command_as_calamares());
+    $t->test("efi: brakujący efibootmgr doinstalowany zypperem", fn() => t_missing_efibootmgr_is_installed_with_zypper());
+    $t->test("efi: efibootmgr niedostępny → --no-nvram", fn() => t_efibootmgr_unavailable_falls_back_to_no_nvram());
+    $t->test("efi: kod błędu 1 → ponowienie z --no-nvram", fn() => t_error_code_1_retries_no_nvram_then_succeeds());
+    $t->test("efi: wszystkie próby zawodzą → prawdziwe wyjście w błędzie", fn() => t_all_attempts_fail_shows_real_output());
+    $t->test("efi: --removable jako ostatnia deska ratunku", fn() => t_removable_is_last_resort());
+    $t->test("efi: niezamontowany ESP → czytelny błąd", fn() => t_esp_not_mounted_is_clear_error());
+    $t->test("efi: brakujące moduły GRUB-a są doinstalowywane", fn() => t_missing_grub_modules_installed());
+    $t->test("efi: brak modułów GRUB-a i sieci → błąd", fn() => t_missing_grub_modules_and_no_network_is_error());
+    $t->test("efi: błąd grub2-mkconfig → błąd", fn() => t_mkconfig_failure_is_error());
+    $t->test("efi: Secure Boot → shim-install", fn() => t_secure_boot_runs_shim_install());
+    $t->test("bios: instalacja na urządzenie", fn() => t_bios());
+    $t->test("bios: brak urządzenia → błąd", fn() => t_bios_without_device_is_error());
+    $t->test("execute: brak korzenia → błąd", fn() => t_no_root());
+    $t->test("efi_id z distro.conf i oczyszczanie", fn() => t_efi_id_from_distro_conf_and_sanitised());
+    $t->test("read_distro_conf", fn() => t_read_distro_conf());
+    $t->test("install_efi_fallback kopiuje obraz", fn() => t_install_efi_fallback_copies_image());
+    $t->test("install_efi_fallback bez obrazu", fn() => t_install_efi_fallback_without_image());
+    $t->test("set_default_grub nie nadpisuje istniejącego", fn() => t_set_default_grub());
+    $t->test("run() czyta Global Storage", fn() => t_run_reads_global_storage());
+    $code = $t->finish();
+    zt.cleanup();
+    return $code;
+}
 
-class Helpers(unittest.TestCase):
-    def setUp(self):
-        self.mod = load(MOD)
-        self.tmp = tempfile.mkdtemp(prefix="zboot-h-")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_efi_id_from_distro_conf_and_sanitised(self):
-        self.assertEqual(self.mod.efi_id({"BOOTLOADER_ID": "zenit-leap"}), "zenit-leap")
-        self.assertEqual(self.mod.efi_id({"BOOTLOADER_ID": "ze nit/;x"}), "zenitx")
-        self.assertEqual(self.mod.efi_id({}), "zenit")
-
-    def test_read_distro_conf(self):
-        p = os.path.join(self.tmp, "d.conf")
-        open(p, "w").write('# c\nBOOTLOADER_ID="zenit"\nDISTRO_NAME="Zenit Linux"\n')
-        self.assertEqual(self.mod.read_distro_conf(p), {"BOOTLOADER_ID": "zenit", "DISTRO_NAME": "Zenit Linux"})
-
-    def test_install_efi_fallback_copies_image(self):
-        esp = os.path.join(self.tmp, "esp")
-        os.makedirs(esp + "/EFI/zenit")
-        open(esp + "/EFI/zenit/grub.efi", "wb").write(b"EFI!")
-        open(esp + "/EFI/zenit/grub.cfg", "w").write("cfg")
-        self.assertTrue(self.mod.install_efi_fallback(esp, "zenit", "x86_64-efi"))
-        self.assertEqual(open(esp + "/EFI/BOOT/BOOTX64.EFI", "rb").read(), b"EFI!")
-        self.assertTrue(self.mod.install_efi_fallback(esp, "zenit", "x86_64-efi"))     # idempotentne
-
-    def test_install_efi_fallback_without_image(self):
-        esp = os.path.join(self.tmp, "esp")
-        os.makedirs(esp + "/EFI")
-        self.assertFalse(self.mod.install_efi_fallback(esp, "zenit", "x86_64-efi"))
-
-    def test_set_default_grub(self):
-        os.makedirs(self.tmp + "/etc/default")
-        p = self.tmp + "/etc/default/grub"
-        open(p, "w").write('GRUB_TIMEOUT=8\n')
-        self.mod.set_default_grub(self.tmp, "Zenit Linux")
-        self.assertIn('GRUB_DISTRIBUTOR="Zenit Linux"', open(p).read())
-        self.assertIn("GRUB_TIMEOUT=8", open(p).read())
-        self.mod.set_default_grub(self.tmp, "Inna")          # nie nadpisuje istniejącego
-        self.assertIn('GRUB_DISTRIBUTOR="Zenit Linux"', open(p).read())
-
-    def test_run_reads_global_storage(self):
-        import types
-        root = self.tmp + "/r"
-        os.makedirs(root)
-        gs = {"rootMountPoint": root, "firmwareType": "bios", "bootLoader": {"installPath": "/dev/vda"}}
-        seen = []
-        self.mod.execute = lambda r, fw, dev=None, sp=None: seen.append((r, fw, dev))
-        self.mod.libcalamares = types.SimpleNamespace(
-            globalstorage=types.SimpleNamespace(contains=lambda k: k in gs, value=lambda k: gs[k]),
-            job=types.SimpleNamespace(setprogress=lambda p: None),
-            utils=types.SimpleNamespace(debug=lambda m: None, warning=lambda m: None))
-        self.mod.run()
-        self.assertEqual(seen, [(root, "bios", "/dev/vda")])
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+exit(main());
