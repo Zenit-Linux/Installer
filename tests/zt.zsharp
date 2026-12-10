@@ -1,0 +1,240 @@
+import Std.Os;
+import Std.Path;
+import Std.Json;
+import Std.Test;
+import Std.Text;
+
+# ── ścieżki i katalogi tymczasowe ──
+
+# Korzeń repozytorium Installera (katalog nad tests/); można nadpisać zmienną ZT_INSTALLER.
+func inst() {
+    $e = Os.env("ZT_INSTALLER", "");
+    if ($e !== "") { return $e; }
+    $r = Path.dirname(Path.dirname(Path.absolute(System.args()[0])));
+    Os.setEnv("ZT_INSTALLER", $r);
+    return $r;
+}
+
+# Katalog roboczy całego przebiegu (tworzony przy pierwszym użyciu, usuwany przez cleanup()).
+func root() {
+    $d = Os.env("ZT_TMP", "");
+    if ($d === "") {
+        $d = Os.mkdtemp("zenit-tests-");
+        Os.setEnv("ZT_TMP", $d);
+    }
+    return $d;
+}
+
+func tmp() {
+    $n = intval(Os.env("ZT_N", "0")) + 1;
+    Os.setEnv("ZT_N", $n);
+    $p = root() . "/d" . $n;
+    Os.mkdir($p);
+    return $p;
+}
+
+func cleanup() {
+    $d = Os.env("ZT_TMP", "");
+    if ($d !== "") { Os.removeAll($d); }
+    return null;
+}
+
+func modpath($name) { return inst() . "/dist/etc/calamares/modules/" . $name; }
+func dist($rel) { return inst() . "/dist/" . $rel; }
+
+# ── pliki ──
+
+func w($p, $text) {
+    Os.mkdir(Path.dirname($p));
+    Os.writeFile($p, $text);
+    return null;
+}
+
+func touch($p) { return w($p, ""); }
+func r($p) { return Os.readFile($p); }
+func readOr($p, $dflt = "") { return Os.isFile($p) ? Os.readFile($p) : $dflt; }
+
+# Plik wykonywalny (atrapa polecenia).
+func fake($p, $body) {
+    w($p, $body);
+    Os.chmod($p, 493);      # 0755
+    return null;
+}
+
+func isExec($p) {
+    $res = Os.run("test", ["-x", $p]);
+    return $res["status"] === 0;
+}
+
+func cat($a, $b) {
+    $o = [];
+    foreach ($a as $x) { $o[] = $x; }
+    foreach ($b as $x) { $o[] = $x; }
+    return $o;
+}
+
+# Niepuste linie tekstu.
+func lines($s) {
+    $o = [];
+    foreach (split($s, "\n") as $l) {
+        if ($l !== "") { $o[] = $l; }
+    }
+    return $o;
+}
+
+# Słowa rozdzielone białymi znakami.
+func words($s) {
+    $o = [];
+    foreach (split(replace(replace($s, "\n", " "), "\t", " "), " ") as $p) {
+        if ($p !== "") { $o[] = $p; }
+    }
+    return $o;
+}
+
+func lastN($arr, $n) {
+    if (count($arr) < $n) { throw new Exception("za mało elementów: " . count($arr) . " < " . $n); }
+    return array_slice($arr, count($arr) - $n);
+}
+
+# Wartość pola `klucz: "wartość"` z module.desc / pliku .conf (bez cudzysłowów), albo null.
+func field($text, $key) {
+    foreach (split($text, "\n") as $l) {
+        if (starts_with($l, $key . ":")) {
+            return replace(trim(substr($l, strlen($key) + 1)), "\"", "");
+        }
+    }
+    return null;
+}
+
+# Część linii przed komentarzem `#`, bez białych znaków na brzegach.
+func stripComment($l) {
+    $p = split($l, "#");
+    return trim($p[0]);
+}
+
+# Tekst od pierwszego wystąpienia $from (sama sekwencja zaczyna się od `sequence:`).
+func fromAt($text, $marker) {
+    $i = index_of($text, $marker);
+    if ($i < 0) { throw new Exception("brak '" . $marker . "'"); }
+    return substr($text, $i);
+}
+
+func settings() { return Os.readFile(dist("etc/calamares/settings.conf")); }
+
+# ── uruchamianie procesów ──
+
+func pathWith($dir) { return "PATH=" . $dir . ":" . Os.env("PATH", "/usr/bin:/bin"); }
+
+# Uruchamia program z dodatkowymi zmiennymi środowiska (["K=V", ...]); zwraca ["status", "stdout", "stderr"].
+func cmd($env, $prog, $args = []) {
+    $a = [];
+    foreach ($env as $e) { $a[] = $e; }
+    $a[] = $prog;
+    foreach ($args as $x) { $a[] = $x; }
+    return Os.run("env", $a);
+}
+
+# To samo, ale w całkowicie czystym środowisku (tylko podane zmienne).
+func cmdClean($env, $prog, $args = []) {
+    $a = ["-i"];
+    foreach ($env as $e) { $a[] = $e; }
+    $a[] = $prog;
+    foreach ($args as $x) { $a[] = $x; }
+    return Os.run("env", $a);
+}
+
+# Atrapa `chroot`: dopisuje argumenty do $log, kończy kodem ${$rcvar:-0}; $extra to dodatkowe polecenia sh przed `exit`.
+func fakeChroot($bin, $log, $extra = "", $rcvar = "FAKE_RC") {
+    w($log, "");
+    fake($bin . "/chroot", '#!/bin/sh' . "\n" . 'echo "$@" >> ' . $log . "\n" . $extra . 'exit ${' . $rcvar . ':-0}' . "\n");
+    return null;
+}
+
+# ── asercje (nad Std.Test) ──
+
+func eq($actual, $expected, $msg = "") { return Test.eq($actual, $expected, $msg); }
+func isTrue($c, $msg = "") { return Test.ok($c ? true : false, $msg); }
+func isFalse($c, $msg = "") { return Test.ok($c ? false : true, $msg); }
+func isNull($v, $msg = "") { return Test.isNull($v, $msg); }
+func notNull($v, $msg = "") {
+    if ($v === null) { throw new Exception(($msg !== "" ? $msg . ": " : "") . "oczekiwano wartości, jest null"); }
+    return true;
+}
+
+# Tekst zawiera fragment albo tablica zawiera element.
+func has($hay, $needle, $msg = "") { return Test.contains($hay, $needle, $msg); }
+
+func hasNot($hay, $needle, $msg = "") {
+    $hit = is_array($hay) ? in_array($needle, $hay) : contains(strval($hay), strval($needle));
+    if ($hit) { throw new Exception(($msg !== "" ? $msg . ": " : "") . Test.show($hay) . " zawiera " . Test.show($needle)); }
+    return true;
+}
+
+# Czy którykolwiek element tablicy napisów zawiera / zaczyna się od / kończy się na fragmencie.
+func anyHas($arr, $frag) {
+    foreach ($arr as $x) { if (contains($x, $frag)) { return true; } }
+    return false;
+}
+func anyStarts($arr, $pre) {
+    foreach ($arr as $x) { if (starts_with($x, $pre)) { return true; } }
+    return false;
+}
+func filterStarts($arr, $pre) {
+    $o = [];
+    foreach ($arr as $x) { if (starts_with($x, $pre)) { $o[] = $x; } }
+    return $o;
+}
+
+# Pozycja fragmentu w tekście (błąd, gdy go brak) i asercja kolejności.
+func idx($hay, $needle) {
+    $i = index_of($hay, $needle);
+    if ($i < 0) { throw new Exception("brak '" . $needle . "' w tekście"); }
+    return $i;
+}
+func before($hay, $a, $b) {
+    return Test.ok(idx($hay, $a) < idx($hay, $b), "'" . $a . "' powinno być przed '" . $b . "'");
+}
+
+# Liczba wystąpień fragmentu.
+func countOf($hay, $needle) { return Text.countOf($hay, $needle); }
+
+# ── most do modułów Calamares (Python) ──
+
+func driver() {
+    return 'import importlib.util, json, os, sys
+sys.dont_write_bytecode = True
+mod_dir, snippet, out, root = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("zenit_mod", os.path.join(mod_dir, "main.py"))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+ns = {"m": m, "os": os, "json": json, "ROOT": root, "MOD_DIR": mod_dir, "R": None}
+exec(compile(open(snippet, encoding="utf-8").read(), snippet, "exec"), ns)
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(ns["R"], f, ensure_ascii=False)
+';
+}
+
+# Ładuje main.py modułu $mod (dist/etc/calamares/modules/<mod>) jako `m`, wykonuje fragment $code i zwraca zmienną R
+# zdekodowaną z JSON-a. $vars (nazwa => wartość) trafiają na początek fragmentu jako literały; $env — zmienne środowiska.
+func py($mod, $code, $env = [], $vars = []) {
+    $d = tmp();
+    $drv = root() . "/drv.py";
+    if (!Os.isFile($drv)) { Os.writeFile($drv, driver()); }
+    $pre = "";
+    foreach ($vars as $k => $v) { $pre .= $k . " = " . Json.encode($v) . "\n"; }
+    Os.writeFile($d . "/s.py", $pre . $code);
+    $res = cmd($env, "python3", ["-W", "ignore", $drv, modpath($mod), $d . "/s.py", $d . "/out.json", inst()]);
+    if ($res["status"] !== 0) { throw new Exception("python (" . $mod . "): " . $res["stderr"]); }
+    return Json.decode(Os.readFile($d . "/out.json"));
+}
+
+# Uruchamia krótki skrypt Pythona (bez ładowania modułu) z argumentami; zwraca wynik Os.run.
+func pyRaw($code, $args = []) {
+    $a = ["-W", "ignore", "-c", $code];
+    foreach ($args as $x) { $a[] = $x; }
+    return Os.run("python3", $a);
+}
+
+# Uid i gid bieżącego użytkownika (do atrap /etc/passwd).
+func uid() { return trim(Os.run("id", ["-u"])["stdout"]); }
+func gid() { return trim(Os.run("id", ["-g"])["stdout"]); }
