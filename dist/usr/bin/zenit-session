@@ -1,0 +1,212 @@
+#!/bin/sh
+# Zenit Linux — opakowanie sesji graficznej uruchamianej z SDDM/GDM/LightDM.
+#
+#   zenit-session ID POLECENIE [ARGUMENTY...]
+#
+# Sesje środowisk (pliki .desktop w /usr/share/{xsessions,wayland-sessions}) przepisuje moduł Calamares `zenitsession`
+# (a w istniejącym systemie: `zenit-session-fix`) tak, by `Exec=` wołało to opakowanie:  Exec=/usr/bin/zenit-session cosmic start-cosmic
+# Opakowanie jest „przezroczyste” — gdy wszystko jest w porządku, po prostu uruchamia POLECENIE — ale naprawia typowe
+# przyczyny sesji, która po haśle gaśnie na sekundę i wraca do ekranu logowania albo zostawia pusty ekran z kursorem:
+#   1. LOG: cały przebieg (środowisko, stdout/stderr sesji, kod wyjścia) trafia do ~/.cache/zenit/session-ID.log
+#      — to jest plik do wklejenia, gdy sesja nadal nie działa (razem z `zenit-diag session`),
+#   2. XDG_RUNTIME_DIR: brak katalogu (obraz bez logind/pam_systemd) = kompozytory Wayland kończą się od razu → tworzymy
+#      /tmp/runtime-UŻYTKOWNIK (0700),
+#   3. magistrala D-Bus sesji: gdy jej brak (np. sesja Wayland bez systemd), sesja jest uruchamiana pod dbus-run-session,
+#   4. zmienne XDG_CURRENT_DESKTOP / XDG_SESSION_TYPE / XDG_SESSION_DESKTOP (tylko gdy nie ustawił ich display manager),
+#   5. renderowanie programowe, gdy w systemie nie ma węzła GPU (/dev/dri/renderD*; typowa maszyna wirtualna bez 3D):
+#      LIBGL_ALWAYS_SOFTWARE, WLR_RENDERER=pixman, WLR_NO_HARDWARE_CURSORS — wyłączane przez ZENIT_NO_SOFTWARE_RENDER=1,
+#   6. pierwsze uruchomienie: domyślna konfiguracja środowiska z /usr/share/zenit/session/ID/ (np. i3) kopiowana do $HOME
+#      BEZ nadpisywania czegokolwiek, co użytkownik już ma,
+#   7. domyślna tapeta: zenit-wallpaper --wait startuje stąd dla każdego środowiska (także tych bez autostartu XDG, np. Wayfire),
+#   8. Cinnamon: gdy po 40 s nie ma procesu `cinnamon` (powłoka nie wystartowała — pusty ekran z samym kursorem), sesja
+#      jest restartowana w trybie 2D/programowym (CINNAMON_2D=true, cinnamon-session-cinnamon2d), zamiast zostawiać czarny ekran.
+# Zmienne: ZENIT_SESSION_NOLOG=1 (nie przekierowuj wyjścia do pliku), ZENIT_SESSION_DRY=1 (tylko przygotuj środowisko i wypisz
+# polecenie — testy), ZENIT_SESSION_NO_WALLPAPER=1, ZENIT_SESSION_NO_SKEL=1, ZENIT_CINNAMON_WAIT (sekundy, domyślnie 40).
+SELF="$0"
+case "$SELF" in /*) ;; *) SELF="$(command -v "$0" 2>/dev/null || echo "$0")" ;; esac
+
+if [ $# -lt 2 ]; then
+    echo "użycie: zenit-session ID POLECENIE [ARGUMENTY...]" >&2
+    exit 2
+fi
+ID="$1"; shift
+case "$ID" in ''|*[!A-Za-z0-9._-]*) echo "zenit-session: nieprawidłowy identyfikator sesji: $ID" >&2; exit 2 ;; esac
+
+UID_="$(id -u)"
+[ -n "${HOME:-}" ] || HOME="$(getent passwd "$UID_" 2>/dev/null | cut -d: -f6)"
+[ -n "${HOME:-}" ] || HOME="/tmp"
+export HOME
+
+# ── log ──
+LOGDIR="${XDG_CACHE_HOME:-$HOME/.cache}/zenit"
+LOG="$LOGDIR/session-$ID.log"
+if [ "${ZENIT_SESSION_NOLOG:-0}" != 1 ]; then
+    mkdir -p "$LOGDIR" 2>/dev/null
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then mv -f "$LOG" "$LOG.1" 2>/dev/null; fi
+    if [ -w "$LOGDIR" ]; then exec >>"$LOG" 2>&1; fi
+fi
+log() { printf '%s zenit-session[%s]: %s\n' "$(date '+%F %T' 2>/dev/null)" "$ID" "$*"; }
+log "=== start sesji $ID (pid $$, uid $UID_, polecenie: $*) ==="
+
+# ── XDG_RUNTIME_DIR ──
+rt_ok() { [ -n "$1" ] && [ -d "$1" ] && [ -w "$1" ]; }
+if ! rt_ok "${XDG_RUNTIME_DIR:-}"; then
+    if rt_ok "/run/user/$UID_"; then
+        XDG_RUNTIME_DIR="/run/user/$UID_"
+    else
+        XDG_RUNTIME_DIR="/tmp/runtime-$(id -un 2>/dev/null || echo "$UID_")"
+        mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null && chmod 0700 "$XDG_RUNTIME_DIR" 2>/dev/null
+    fi
+    export XDG_RUNTIME_DIR
+    log "XDG_RUNTIME_DIR ustawiony na $XDG_RUNTIME_DIR (brakowało go w środowisku sesji)"
+fi
+
+# ── D-Bus sesji ──
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"; export DBUS_SESSION_BUS_ADDRESS
+    log "D-Bus: używam $DBUS_SESSION_BUS_ADDRESS"
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -z "${ZENIT_SESSION_DBUS:-}" ] && [ "${ZENIT_SESSION_DRY:-0}" != 1 ] \
+   && command -v dbus-run-session >/dev/null 2>&1; then
+    ZENIT_SESSION_DBUS=1; export ZENIT_SESSION_DBUS
+    log "brak magistrali D-Bus sesji — uruchamiam sesję pod dbus-run-session"
+    exec dbus-run-session -- "$SELF" "$ID" "$@"
+fi
+
+# ── zmienne środowiska (tylko brakujące) ──
+case "$ID" in
+    cosmic)        d=COSMIC;          t=wayland ;;
+    wayfire)       d=Wayfire;         t=wayland ;;
+    labwc)         d=labwc:wlroots;   t=wayland ;;
+    sway)          d=sway;            t=wayland ;;
+    hyprland)      d=Hyprland;        t=wayland ;;
+    blue*)         d=Blue;            t=wayland ;;
+    cinnamon*)     d=X-Cinnamon;      t=x11 ;;
+    budgie*)       d=Budgie:GNOME;    t="" ;;
+    enlightenment) d=Enlightenment;   t="" ;;
+    lxde|LXDE)     d=LXDE;            t=x11 ;;
+    i3)            d=i3;              t=x11 ;;
+    *)             d="$ID";           t="" ;;
+esac
+[ -n "${XDG_CURRENT_DESKTOP:-}" ] || { XDG_CURRENT_DESKTOP="$d"; export XDG_CURRENT_DESKTOP; }
+[ -n "${XDG_SESSION_DESKTOP:-}" ] || { XDG_SESSION_DESKTOP="$ID"; export XDG_SESSION_DESKTOP; }
+[ -n "${DESKTOP_SESSION:-}" ] || { DESKTOP_SESSION="$ID"; export DESKTOP_SESSION; }
+if [ -z "${XDG_SESSION_TYPE:-}" ]; then
+    if [ -n "$t" ]; then XDG_SESSION_TYPE="$t"
+    elif [ -n "${WAYLAND_DISPLAY:-}" ]; then XDG_SESSION_TYPE=wayland
+    else XDG_SESSION_TYPE=x11; fi
+    export XDG_SESSION_TYPE
+fi
+[ -n "${XDG_CONFIG_DIRS:-}" ] || { XDG_CONFIG_DIRS=/etc/xdg; export XDG_CONFIG_DIRS; }
+[ -n "${XDG_DATA_DIRS:-}" ] || { XDG_DATA_DIRS=/usr/local/share:/usr/share; export XDG_DATA_DIRS; }
+
+# ── renderowanie programowe, gdy nie ma GPU ──
+if [ "${ZENIT_NO_SOFTWARE_RENDER:-0}" != 1 ]; then
+    have_gpu=0
+    for n in /dev/dri/renderD*; do [ -e "$n" ] && have_gpu=1; done
+    if [ "$have_gpu" = 0 ] || [ "${ZENIT_SOFTWARE_RENDER:-0}" = 1 ]; then
+        LIBGL_ALWAYS_SOFTWARE=1; WLR_RENDERER_ALLOW_SOFTWARE=1; WLR_NO_HARDWARE_CURSORS=1
+        export LIBGL_ALWAYS_SOFTWARE WLR_RENDERER_ALLOW_SOFTWARE WLR_NO_HARDWARE_CURSORS
+        [ -n "${WLR_RENDERER:-}" ] || { WLR_RENDERER=pixman; export WLR_RENDERER; }
+        log "brak węzła GPU (/dev/dri/renderD*) — renderowanie programowe (LIBGL_ALWAYS_SOFTWARE, WLR_RENDERER=pixman)"
+    fi
+fi
+
+# ── pierwsze uruchomienie: domyślna konfiguracja środowiska (bez nadpisywania) ──
+SKEL="/usr/share/zenit/session/$ID"
+if [ "${ZENIT_SESSION_NO_SKEL:-0}" != 1 ] && [ -d "$SKEL" ]; then
+    cp -Rn "$SKEL/." "$HOME/" 2>/dev/null && log "domyślna konfiguracja z $SKEL (istniejące pliki zostały nietknięte)"
+fi
+
+{
+    echo "--- środowisko ---"
+    for v in XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS \
+             DISPLAY WAYLAND_DISPLAY XDG_SEAT XDG_VTNR LIBGL_ALWAYS_SOFTWARE WLR_RENDERER SHELL; do
+        eval "val=\${$v:-}"; [ -z "$val" ] || echo "$v=$val"
+    done
+    echo "GPU: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
+    echo "init: $(cat /proc/1/comm 2>/dev/null)"
+    echo "------------------"
+} 2>/dev/null
+
+if [ "${ZENIT_SESSION_DRY:-0}" = 1 ]; then
+    log "DRY: $*"
+    exit 0
+fi
+
+# ── tapeta (niezależnie od autostartu XDG środowiska) ──
+if [ "${ZENIT_SESSION_NO_WALLPAPER:-0}" != 1 ] && command -v zenit-wallpaper >/dev/null 2>&1; then
+    case "$ID" in
+        blue*) ;;
+        *) ( zenit-wallpaper --wait >/dev/null 2>&1 </dev/null & ) ;;
+    esac
+fi
+
+if ! command -v "$1" >/dev/null 2>&1; then
+    log "BŁĄD: polecenie sesji '$1' nie istnieje — środowisko nie jest (w pełni) zainstalowane. Napraw: sudo zenit-session-fix --install"
+    exit 127
+fi
+
+# ── uruchomienie (w tle + przekazywanie sygnałów, żeby zachować kod wyjścia i log) ──
+run_session() {
+    "$@" &
+    child=$!
+    trap 'kill -TERM "$child" 2>/dev/null' TERM HUP INT
+    wait "$child"; rc=$?
+    while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+    trap - TERM HUP INT
+    return "$rc"
+}
+
+# Cinnamon: powłoka (proces `cinnamon`) musi wystartować — inaczej zostaje pusty ekran z kursorem i zaznaczaniem (nemo-desktop)
+cinnamon_session() {
+    wait_s="${ZENIT_CINNAMON_WAIT:-40}"
+    "$@" &
+    child=$!
+    trap 'kill -TERM "$child" 2>/dev/null' TERM HUP INT
+    n=0; shell_up=0
+    while [ "$n" -lt "$wait_s" ]; do
+        kill -0 "$child" 2>/dev/null || break
+        if pgrep -u "$UID_" -x cinnamon >/dev/null 2>&1; then shell_up=1; break; fi
+        sleep 1; n=$((n + 1))
+    done
+    if [ "$shell_up" = 1 ]; then
+        log "Cinnamon: powłoka działa po ${n} s"
+        wait "$child"; rc=$?
+        while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+        trap - TERM HUP INT
+        return "$rc"
+    fi
+    if kill -0 "$child" 2>/dev/null; then
+        log "Cinnamon: po ${wait_s} s nie ma procesu 'cinnamon' — zatrzymuję sesję i restartuję w trybie 2D"
+        kill -TERM "$child" 2>/dev/null; sleep 2; kill -KILL "$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+    else
+        wait "$child"; rc=$?
+        log "Cinnamon: sesja zakończyła się po ${n} s (kod $rc) zanim wystartowała powłoka — restart w trybie 2D"
+    fi
+    trap - TERM HUP INT
+    return 255
+}
+
+case "$ID" in
+    cinnamon)
+        cinnamon_session "$@"; rc=$?
+        if [ "$rc" = 255 ] && [ -z "${ZENIT_CINNAMON_2D:-}" ]; then
+            ZENIT_CINNAMON_2D=1; CINNAMON_2D=true; LIBGL_ALWAYS_SOFTWARE=1; export ZENIT_CINNAMON_2D CINNAMON_2D LIBGL_ALWAYS_SOFTWARE
+            pkill -u "$UID_" -x nemo-desktop 2>/dev/null
+            if command -v cinnamon-session-cinnamon2d >/dev/null 2>&1; then
+                log "Cinnamon 2D: cinnamon-session-cinnamon2d"
+                run_session cinnamon-session-cinnamon2d; rc=$?
+            else
+                log "Cinnamon 2D: ponowne uruchomienie z CINNAMON_2D=true, LIBGL_ALWAYS_SOFTWARE=1"
+                run_session "$@"; rc=$?
+            fi
+        fi
+        ;;
+    *)
+        run_session "$@"; rc=$?
+        ;;
+esac
+log "=== koniec sesji $ID (kod wyjścia $rc) ==="
+exit "$rc"
