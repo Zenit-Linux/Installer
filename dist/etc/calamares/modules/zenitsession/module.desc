@@ -1,0 +1,8 @@
+---
+# Moduł typu "job" w Pythonie: po zenitdesktopjob sprawdza, że każde wybrane środowisko ma działającą sesję (plik sesji, wymagane
+# programy), naprawia braki (instalacja po ścieżce pliku, wygenerowanie pliku sesji) i przepisuje Exec= sesji na /usr/bin/zenit-session.
+type:      "job"
+name:      "zenitsession"
+interface: "python"
+script:    "main.py"
+noconfig:  true
