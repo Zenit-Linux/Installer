@@ -1,0 +1,83 @@
+# Zenit Linux — domyślna konfiguracja i3 (kopiowana do ~/.config/i3/config przy pierwszym logowaniu, nigdy nie nadpisuje własnej).
+# Tylko stabilne dyrektywy i programy z pakietów środowiska; opcjonalne programy są uruchamiane warunkowo, więc brak któregoś
+# z nich nie kończy się komunikatem o błędzie na pasku i3 ani kreatorem konfiguracji (i3-config-wizard).
+set $mod Mod4
+font pango:monospace 10
+floating_modifier $mod
+
+bindsym $mod+Return exec i3-sensible-terminal
+bindsym $mod+Shift+q kill
+bindsym $mod+d exec dmenu_run
+bindsym $mod+Shift+d exec sh -c 'command -v rofi >/dev/null && exec rofi -show drun || exec dmenu_run'
+
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+
+bindsym $mod+b split h
+bindsym $mod+v split v
+bindsym $mod+f fullscreen toggle
+bindsym $mod+s layout stacking
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+space focus mode_toggle
+bindsym $mod+a focus parent
+
+set $ws1 "1"
+set $ws2 "2"
+set $ws3 "3"
+set $ws4 "4"
+set $ws5 "5"
+set $ws6 "6"
+bindsym $mod+1 workspace number $ws1
+bindsym $mod+2 workspace number $ws2
+bindsym $mod+3 workspace number $ws3
+bindsym $mod+4 workspace number $ws4
+bindsym $mod+5 workspace number $ws5
+bindsym $mod+6 workspace number $ws6
+bindsym $mod+Shift+1 move container to workspace number $ws1
+bindsym $mod+Shift+2 move container to workspace number $ws2
+bindsym $mod+Shift+3 move container to workspace number $ws3
+bindsym $mod+Shift+4 move container to workspace number $ws4
+bindsym $mod+Shift+5 move container to workspace number $ws5
+bindsym $mod+Shift+6 move container to workspace number $ws6
+
+bindsym $mod+Shift+c reload
+bindsym $mod+Shift+r restart
+bindsym $mod+Shift+e exec i3-nagbar -t warning -m 'Zakończyć sesję i3?' -B 'Tak, wyloguj' 'i3-msg exit'
+bindsym $mod+Shift+x exec sh -c 'command -v i3lock >/dev/null && exec i3lock -c 0a0f1c'
+
+mode "resize" {
+    bindsym Left resize shrink width 10 px or 10 ppt
+    bindsym Down resize grow height 10 px or 10 ppt
+    bindsym Up resize shrink height 10 px or 10 ppt
+    bindsym Right resize grow width 10 px or 10 ppt
+    bindsym Return mode "default"
+    bindsym Escape mode "default"
+}
+bindsym $mod+r mode "resize"
+
+bar {
+    status_command i3status
+    position bottom
+}
+
+# Autostart (każdy program tylko jeśli jest zainstalowany)
+exec --no-startup-id sh -c 'command -v zenit-wallpaper >/dev/null && exec zenit-wallpaper --wait'
+exec --no-startup-id sh -c 'command -v nm-applet >/dev/null && exec nm-applet'
+exec --no-startup-id sh -c 'command -v picom >/dev/null && exec picom -b'
+exec --no-startup-id sh -c 'command -v dunst >/dev/null && exec dunst'
