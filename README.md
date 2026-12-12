@@ -118,7 +118,7 @@ a moduł `zenitblue` (po `zenitapps`, przed `zenitwallpaper`; uruchamia się tyl
 | konfiguracja labwc | `src-tauri/resources/labwc/{rc.xml,menu.xml,autostart,environment,themerc}` (znacznik wydania, potem `main`; zapas: migawka w `dist/usr/share/zenit/blue/`) z podstawionymi `@CTL@`, `@XKB_LAYOUT@` (układ z Calamaresa), marginesami | `/etc/skel/.config/labwc` → kopia do `~/.config/labwc` konta z instalatora; theme w `/usr/share/themes/Blue-Environment` |
 | sesja SDDM | generowana | `/usr/share/wayland-sessions/blue-environment.desktop` (`TryExec` — bez binarki sesja się nie pokazuje) + `/etc/xdg/Blue-Environment/config.hk` z `compositor => labwc` |
 
-**Skąd „najnowsza wersja”.** Kolejność źródeł: przekierowanie `github.com/<repo>/releases/latest` → API GitHuba → `config/version.hacker` → zapasowe `v0.8`
+**Skąd „najnowsza wersja”.** Kolejność źródeł: przekierowanie `github.com/<repo>/releases/latest` → API GitHuba → `config/version.hacker` → zapasowe `v0.9`
 (`ZENIT_BLUE_FALLBACK_TAG`). Kolejne źródło jest próbowane, gdy poprzednie nie ma pliku — to ważne, bo `version.hacker` na gałęzi `main`
 bywa **przed** opublikowanym wydaniem (w chwili pisania: źródła 0.9, ostatnie wydanie v0.8, a `…/download/v0.9/blue-environment` daje 404).
 Pobrany plik musi być binarką ELF ≥ 1 MB. Nowe wydania nie wymagają zmian w instalatorze; w zainstalowanym systemie:
@@ -257,3 +257,19 @@ YAML/Python/XML/Bash oraz sam build. Sprawdź kolejno:
   rejestruje wpis `efibootmgr` ręcznie; generuje `grub.cfg`; przy Secure Boot woła `shim-install`. Gdy wszystkie próby zawiodą,
   okno błędu pokazuje **prawdziwe wyjście** `grub2-install`, a nie tylko „error code 1”.
 * **Testy:** `tests/test_bootloader.py` (uruchamiane przez `tests/run.zsharp`).
+
+
+## Naprawy sesji, tapet i środowisk (zenit-session, zenitsession)
+
+* **`/usr/bin/zenit-session ID polecenie…`** — opakowanie sesji (SDDM → `Exec=`). Log w `~/.cache/zenit/session-ID.log`, `XDG_RUNTIME_DIR`,
+  magistrala D-Bus (`dbus-run-session`), zmienne `XDG_*`, renderowanie programowe bez GPU, domyślna konfiguracja (i3) bez nadpisywania,
+  start `zenit-wallpaper`. **Cinnamon:** gdy po 40 s nie ma procesu `cinnamon` (pusty ekran z kursorem), sesja restartuje się w trybie 2D.
+* **Moduł `zenitsession`** (po `zenitdesktopjob`): sprawdza `required_bins` (brakujące doinstalowuje po ścieżce pliku), generuje plik sesji z
+  `session_fallback` (np. brakujące **LXDE** w SDDM), przepisuje `Exec=` środowisk z `wrap: true` (cosmic, cinnamon, lxde, budgie, enlightenment,
+  wayfire, i3), zapisuje `/etc/zenit/desktops-report`. W działającym systemie: `sudo zenit-session-fix [--install]`.
+* **`zenitdesktopjob`:** lista `fallback` także wtedy, gdy pattern nie istnieje/nic nie zainstalował (LXDE), `extras` (zależności Cinnamona,
+  Budgie, COSMIC), `recommends: true` dla Cinnamona, `/etc/zenit/desktops-failed` dla środowisk, które się nie zainstalowały.
+* **Tapety:** `zenit-wallpaper` sam znajduje gniazdo Wayland i magistralę D-Bus (wcześniej startował przed kompozytorem i nigdy nie ustawiał
+  tapety w Wayfire), czeka na pulpit (Budgie, Cinnamon, Enlightenment), weryfikuje zapis gsettings; `wallpaper-setup` dodaje systemową bazę dconf.
+* **Blue Environment:** zapasowe wydanie `v0.9` (źródła i konfiguracja labwc 0.9.0); do czasu publikacji `v0.9` używane jest najnowsze istniejące wydanie.
+* Narzędzia Z# w systemie: patrz repozytorium Zenit (zsi, zsc, **zzc**, **zst**).
