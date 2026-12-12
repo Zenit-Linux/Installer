@@ -52,6 +52,7 @@ case "$de" in
     *sway*) key=sway ;;
     *hypr*) key=hyprland ;;
     *enlightenment*) key=enlightenment ;;
+    *wayfire*) key=wayfire ;;
     *) key="${de%%:*}"; [ -n "$key" ] || key=generic ;;
 esac
 
@@ -83,9 +84,54 @@ trap 'rm -rf "$LOCK"' EXIT INT TERM
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Skrypt startuje z /etc/profile.d (Wayland) albo z zenit-session ZANIM kompozytor/pulpit istnieje, więc jego środowisko nie ma
+# WAYLAND_DISPLAY ani DBUS_SESSION_BUS_ADDRESS — wcześniej przez to tapeta w Wayfire/Wayland nigdy się nie ustawiała (wait_display
+# czekał na zmienną, której nikt mu nie poda). Teraz gniazdo Wayland szukamy w XDG_RUNTIME_DIR, a magistralę D-Bus bierzemy z procesu pulpitu.
+adopt_wayland() {
+    [ -z "${WAYLAND_DISPLAY:-}" ] || return 0
+    rd="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    for s in "$rd"/wayland-*; do
+        case "$s" in *.lock) continue ;; esac
+        [ -S "$s" ] || continue
+        WAYLAND_DISPLAY="$(basename "$s")"; export WAYLAND_DISPLAY; return 0
+    done
+    return 1
+}
+env_from_proc() { # NAZWA proces... → wartość zmiennej z środowiska pierwszego znalezionego procesu użytkownika
+    var="$1"; shift
+    have pgrep || return 1
+    for pn in "$@"; do
+        for pid in $(pgrep -u "$(id -u)" -x "$pn" 2>/dev/null); do
+            v="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n "s/^$var=//p" | head -n1)"
+            [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+        done
+    done
+    return 1
+}
+adopt_bus() {
+    [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 0
+    rd="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [ -S "$rd/bus" ]; then DBUS_SESSION_BUS_ADDRESS="unix:path=$rd/bus"; export DBUS_SESSION_BUS_ADDRESS; return 0; fi
+    v="$(env_from_proc DBUS_SESSION_BUS_ADDRESS "$@")" || return 1
+    DBUS_SESSION_BUS_ADDRESS="$v"; export DBUS_SESSION_BUS_ADDRESS
+}
+# czeka (DE_WAIT s) aż wystartuje któryś z procesów pulpitu — wcześniej tapeta była ustawiana, zanim pulpit istniał,
+# a pulpit przy starcie nadpisywał ją domyślną (Budgie, Cinnamon, Enlightenment)
+DE_WAIT="${ZENIT_WP_DE_WAIT:-60}"
+wait_de() {
+    have pgrep || return 0
+    n=0
+    while [ "$n" -lt "$DE_WAIT" ]; do
+        for pn in "$@"; do pgrep -u "$(id -u)" -x "$pn" >/dev/null 2>&1 && { sleep "${ZENIT_WP_SETTLE:-4}"; return 0; }; done
+        sleep 1; n=$((n + 1))
+    done
+    return 1
+}
+
 wait_display() {
     n=0
     while [ "$n" -lt 90 ]; do
+        [ "${XDG_SESSION_TYPE:-}" != wayland ] || adopt_wayland
         if [ -n "${WAYLAND_DISPLAY:-}" ]; then
             sock="$WAYLAND_DISPLAY"; case "$sock" in /*) ;; *) sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$sock" ;; esac
             [ -S "$sock" ] && return 0
@@ -148,15 +194,22 @@ set_plasma() {
     log "plasma: nie udało się zweryfikować tapety po $P_TRIES próbach"
     return 1
 }
-set_gsettings() { # schema klucz...
+set_gsettings() { # schema klucz=wartość... ; sukces dopiero po odczycie wartości z powrotem (a nie po kodzie 0 zapisu)
     have gsettings || return 1
     schema="$1"; shift
-    ok=1
-    for kv in "$@"; do
-        k="${kv%%=*}"; v="${kv#*=}"
-        gsettings set "$schema" "$k" "$v" >/dev/null 2>&1 && ok=0
+    first="$1"; fk="${first%%=*}"; fv="${first#*=}"
+    t=0
+    while [ "$t" -lt "$P_TRIES" ]; do
+        adopt_bus budgie-panel budgie-wm cinnamon mate-panel gnome-shell xfce4-session lxqt-session enlightenment
+        for kv in "$@"; do
+            gsettings set "$schema" "${kv%%=*}" "${kv#*=}" >/dev/null 2>&1
+        done
+        cur="$(gsettings get "$schema" "$fk" 2>/dev/null)"
+        case "$cur" in *"$(basename "${fv#file://}")"*) log "gsettings: $schema $fk ustawione"; return 0 ;; esac
+        log "gsettings: próba $((t + 1)): $schema $fk = '$cur' (oczekiwano $fv)"
+        t=$((t + 1)); sleep "$P_PAUSE"
     done
-    return $ok
+    return 1
 }
 set_xfce() {
     have xfconf-query || return 1
@@ -202,19 +255,29 @@ rc=1
 case "$key" in
     plasma) set_plasma; rc=$? ;;
     gnome|budgie)
+        [ "$key" = budgie ] && wait_de budgie-panel budgie-wm || { [ "$key" = gnome ] && wait_de gnome-shell; } || log "pulpit $key nie wystartował w ${DE_WAIT} s — próbuję mimo to"
         set_gsettings org.gnome.desktop.background "picture-uri=$uri" "picture-uri-dark=$uri" "picture-options=zoom"; rc=$? ;;
     cinnamon)
+        wait_de cinnamon || log "cinnamon nie wystartował w ${DE_WAIT} s — próbuję mimo to"
         set_gsettings org.cinnamon.desktop.background "picture-uri=$uri" "picture-options=zoom"; rc=$? ;;
     mate)
+        wait_de mate-panel || log "mate-panel nie wystartował w ${DE_WAIT} s — próbuję mimo to"
         set_gsettings org.mate.background "picture-filename=$WP" "picture-options=zoom"; rc=$? ;;
-    xfce) set_xfce; rc=$? ;;
+    xfce) wait_de xfdesktop || log "xfdesktop nie wystartował w ${DE_WAIT} s — próbuję mimo to"; set_xfce; rc=$? ;;
     lxqt) have pcmanfm-qt && { pcmanfm-qt --set-wallpaper="$WP" --wallpaper-mode=zoom >/dev/null 2>&1; rc=$?; } ;;
     lxde) have pcmanfm && { pcmanfm --set-wallpaper="$WP" --wallpaper-mode=crop >/dev/null 2>&1; rc=$?; } ;;
     cosmic) set_cosmic; rc=$? ;;
     sway) have swaymsg && { swaymsg output '*' bg "$WP" fill >/dev/null 2>&1; rc=$?; } ;;
     enlightenment)
-        if have enlightenment_remote; then enlightenment_remote -desktop-bg-add 0 0 -1 -1 "$WP" >/dev/null 2>&1; rc=$?; fi
-        [ "$rc" = 0 ] || { set_x11_root; rc=$?; } ;;
+        # Enlightenment rysuje własne tło nad oknem głównym — feh/xsetroot nic nie dają; trzeba poczekać na samego E
+        # i użyć jego zdalnego sterowania (ponawiane, bo E przyjmuje polecenia dopiero po pełnym starcie)
+        wait_de enlightenment || log "enlightenment nie wystartował w ${DE_WAIT} s — próbuję mimo to"
+        t=0
+        while [ "$t" -lt "$P_TRIES" ] && have enlightenment_remote; do
+            enlightenment_remote -desktop-bg-add 0 0 -1 -1 "$WP" >/dev/null 2>&1 && { rc=0; log "enlightenment: tło ustawione"; break; }
+            log "enlightenment_remote: próba $((t + 1)) nieudana"; t=$((t + 1)); sleep "$P_PAUSE"
+        done
+        if [ "$rc" != 0 ] && ! pgrep -u "$(id -u)" -x enlightenment >/dev/null 2>&1; then set_x11_root; rc=$?; fi ;;
     *)
         if [ -n "${WAYLAND_DISPLAY:-}" ]; then set_swaybg; rc=$?; [ "$rc" = 0 ] || { have swaymsg && swaymsg output '*' bg "$WP" fill >/dev/null 2>&1; rc=$?; }
         else set_x11_root; rc=$?; fi ;;
