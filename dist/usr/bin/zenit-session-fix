@@ -1,0 +1,11 @@
+#!/bin/sh
+# Zenit Linux — naprawa sesji graficznych w działającym systemie (to samo, co moduł instalatora `zenitsession`).
+#   sudo zenit-session-fix [--install] [--root KATALOG]
+#   --install   dodatkowo doinstaluj brakujące programy środowisk (zypper install /ścieżka)
+# Sprawdza pliki sesji wybranych środowisk (/etc/zenit/desktops), generuje brakujące (np. LXDE) i opakowuje Exec= przez
+# /usr/bin/zenit-session (log: ~/.cache/zenit/session-ID.log). Raport: /etc/zenit/desktops-report.
+# Po aktualizacji pakietów środowiska (rpm odtwarza oryginalny plik sesji) uruchom ponownie.
+f=/usr/lib/zenit/session-fix.py
+[ -f "$f" ] || f=/etc/calamares/modules/zenitsession/main.py
+[ -f "$f" ] || { echo "zenit-session-fix: brak $f" >&2; exit 1; }
+exec python3 "$f" "$@"
