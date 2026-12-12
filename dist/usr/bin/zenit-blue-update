@@ -29,7 +29,7 @@ GH="${ZENIT_BLUE_GITHUB:-https://github.com}"
 RAW="${ZENIT_BLUE_RAW:-https://raw.githubusercontent.com}"
 API="${ZENIT_BLUE_API:-https://api.github.com}"
 ASSET="${ZENIT_BLUE_ASSET:-blue-environment}"
-FALLBACK_TAG="${ZENIT_BLUE_FALLBACK_TAG:-v0.8}"
+FALLBACK_TAG="${ZENIT_BLUE_FALLBACK_TAG:-v0.9}"
 SNAPSHOT="${ZENIT_BLUE_SNAPSHOT:-/usr/share/zenit/blue}"
 BIN_REL="usr/share/Blue-Environment/blue-environment"
 VER_REL="usr/share/Blue-Environment/.version"
@@ -114,7 +114,7 @@ tag_from_version_file() {
 # kandydaci na tag, po jednym w linii, bez powtórzeń; pierwszy = najbardziej preferowany
 candidate_tags() {
     if [ -n "$WANT_TAG" ]; then printf '%s\n' "$WANT_TAG"; return 0; fi
-    { tag_from_redirect; tag_from_api; tag_from_version_file; printf '%s\n' "$FALLBACK_TAG"; } 2>/dev/null \
+    { tag_from_version_file; tag_from_redirect; tag_from_api; printf '%s\n' "$FALLBACK_TAG"; } 2>/dev/null \
         | awk 'NF && !seen[$0]++'
 }
 
