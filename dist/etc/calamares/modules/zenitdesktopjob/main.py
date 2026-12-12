@@ -165,6 +165,19 @@ def resolve_specs(root, specs):
     return out
 
 
+def install_fallback(root, d, rec):
+    """Lista zapasowa środowiska (jawne pakiety zamiast patternu). Zwraca kod zypper (104 = nic do instalacji)."""
+    fb = resolve_specs(root, d.get("fallback") or [])
+    if not fb:
+        return 104
+    rc = zypper_install(root, fb, rec)
+    if rc not in ZYPPER_OK and len(fb) > 1:
+        results = [zypper_install(root, [p], rec) for p in fb]
+        if any(r in ZYPPER_OK for r in results):
+            rc = 0
+    return rc
+
+
 def session_present(root, session):
     return any(os.path.isfile("%s/usr/share/%s/%s" % (root, d, session)) for d in ("wayland-sessions", "xsessions"))
 
@@ -409,6 +422,7 @@ def execute(root, desktops, set_progress=lambda p: None):
     zypper_install(root, common)
 
     n = len(chosen)
+    failed = []
     for i, d in enumerate(chosen):
         debug("Instaluję środowisko: %s" % d.get("name", d["id"]))
         rec = bool(d.get("recommends", False))
@@ -419,22 +433,27 @@ def execute(root, desktops, set_progress=lambda p: None):
             results = [zypper_install(root, [p], rec) for p in pkgs]
             if any(r in ZYPPER_OK for r in results):
                 rc = 0
+        fb_done = False
         if rc not in ZYPPER_OK and d.get("fallback"):
             # główna lista (np. pattern) nie istnieje/nie zadziałała → jawna lista pakietów środowiska
             warning("%s: główna lista pakietów zawiodła (kod %d) — próbuję listy zapasowej" % (d.get("name", d["id"]), rc))
-            fb = resolve_specs(root, d["fallback"])
-            rc = zypper_install(root, fb, rec) if fb else 104
-            if rc not in ZYPPER_OK and len(fb) > 1:
-                results = [zypper_install(root, [p], rec) for p in fb]
-                if any(r in ZYPPER_OK for r in results):
-                    rc = 0
+            rc = install_fallback(root, d, rec)
+            fb_done = True
         if rc not in ZYPPER_OK and i == 0:
             return (_t("Błąd instalacji środowiska %s") % d.get("name", d["id"]),
                     _t("zypper zakończył się kodem %d. Sprawdź połączenie z internetem i repozytoria.\n\n%s")
                     % (rc, tail_text()))
+        if rc not in ZYPPER_OK:
+            failed.append(d["id"])
         if rc in ZYPPER_OK and d.get("session") and not session_present(root, d["session"]):
+            # zypper „zadziałał”, ale pattern nie istnieje / nic nie wciągnął (np. LXDE) — brak sesji = brak wpisu w SDDM
             warning("%s: po instalacji brak pliku sesji %s w /usr/share/{wayland-sessions,xsessions}"
                     % (d.get("name", d["id"]), d["session"]))
+            if d.get("fallback") and not fb_done:
+                install_fallback(root, d, rec)
+        if rc in ZYPPER_OK and d.get("extras"):
+            # pakiety opcjonalne środowiska (zależności zalecane, motywy, polkit…) — bez --recommends, tolerancyjnie
+            zypper_install_tolerant(root, resolve_specs(root, d["extras"]))
         set_progress(0.12 + 0.78 * (i + 1) / n)
 
     dm = chosen[0].get("dm") or "sddm"
@@ -452,6 +471,13 @@ def execute(root, desktops, set_progress=lambda p: None):
                     + "\n".join(d["id"] for d in chosen) + "\n")
     except OSError as e:
         warning("Nie udało się zapisać /etc/zenit/desktops: %s" % e)
+
+    if failed:
+        try:
+            with open(root + "/etc/zenit/desktops-failed", "w", encoding="utf-8") as f:
+                f.write("# Środowiska, których nie udało się zainstalować (zypper):\n" + "\n".join(failed) + "\n")
+        except OSError:
+            pass
 
     set_progress(1.0)
     return None
