@@ -72,6 +72,39 @@ if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas "$SCH" >/dev/null 2>&1 || log "uwaga: glib-compile-schemas zgłosiło błąd"
 fi
 
+# --- 2b. dconf: systemowa baza domyślnych wartości. Nie zależy od momentu startu pulpitu ani od magistrali D-Bus (w odróżnieniu od
+# `gsettings set` z autostartu), więc Budgie/Cinnamon/MATE/GNOME mają tapetę od pierwszego logowania. Profil „user” czyta
+# najpierw bazę użytkownika, potem tę systemową (zenit).
+DC="$R/etc/dconf"
+mkdir -p "$DC/db/zenit.d" "$DC/profile"
+cat > "$DC/db/zenit.d/00-zenit-wallpaper" <<DCONF
+[org/gnome/desktop/background]
+picture-uri='file://$WP'
+picture-uri-dark='file://$WP'
+picture-options='zoom'
+primary-color='#0A0F1C'
+
+[org/gnome/desktop/screensaver]
+picture-uri='file://$WP'
+picture-options='zoom'
+
+[org/cinnamon/desktop/background]
+picture-uri='file://$WP'
+picture-options='zoom'
+
+[org/mate/desktop/background]
+picture-filename='$WP'
+picture-options='zoom'
+DCONF
+if [ ! -f "$DC/profile/user" ]; then
+    printf 'user-db:user\nsystem-db:zenit\n' > "$DC/profile/user"
+elif ! grep -q '^system-db:zenit$' "$DC/profile/user"; then
+    printf 'system-db:zenit\n' >> "$DC/profile/user"
+fi
+if command -v dconf >/dev/null 2>&1; then
+    if [ -z "$R" ]; then dconf update >/dev/null 2>&1 || log "uwaga: dconf update zgłosiło błąd"; fi
+fi
+
 # --- 3. LXQt / LXDE
 mkdir -p "$R/etc/xdg/pcmanfm-qt/lxqt"
 cat > "$R/etc/xdg/pcmanfm-qt/lxqt/settings.conf" <<EOF2
