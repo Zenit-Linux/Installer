@@ -16,7 +16,7 @@ import ./zt;
 
 # skrócone czasy zenit-wallpaper (czekanie na plasmashell, ponowienia) — w testach nie ma na co czekać
 func fast() {
-    return ["ZENIT_WP_PLASMA_WAIT=1", "ZENIT_WP_SETTLE=0", "ZENIT_WP_TRIES=2", "ZENIT_WP_POLL=0", "ZENIT_WP_PAUSE=0"];
+    return ["ZENIT_WP_PLASMA_WAIT=1", "ZENIT_WP_SETTLE=0", "ZENIT_WP_TRIES=2", "ZENIT_WP_POLL=0", "ZENIT_WP_PAUSE=0", "ZENIT_WP_DE_WAIT=0"];
 }
 
 func catalogue() {
@@ -400,6 +400,11 @@ func wpHome($tools) {
     zt.w($wp, "x");
     zt.w($h . "/w.conf", 'DEFAULT_WALLPAPER="' . $wp . '"' . "\n");
     foreach (zt.cat($tools, ["xset"]) as $t) { wpStub($h . "/bin/" . $t, $h . "/calls", $t); }
+    # gsettings: zenit-wallpaper sprawdza zapisaną wartość (get), więc atrapa pamięta wartości kluczy
+    if (in_array("gsettings", $tools)) {
+        zt.fake($h . "/bin/gsettings", '#!/bin/sh' . "\n" . 'echo "gsettings $@" >> ' . $h . "/calls\n"
+            . 'case "$1" in set) echo "$4" > ' . $h . '/gs.$3 ;; get) cat ' . $h . '/gs.$3 2>/dev/null ;; esac' . "\nexit 0\n");
+    }
     return $h;
 }
 
@@ -1298,6 +1303,76 @@ func t_blue_script_is_posix_sh() {
     zt.isTrue(starts_with(Os.readLines(buTool())[0], "#!/bin/sh"));
 }
 
+
+# ═══ zenit-session / zenitsession / zenit-session-fix ═══
+
+func t_session_wrapper_logs_and_passes_exit_code() {
+    $h = zt.tmp();
+    Os.mkdir($h . "/bin");
+    zt.fake($h . "/bin/fakesess", "#!/bin/sh\necho \"CUR=$XDG_CURRENT_DESKTOP TYPE=$XDG_SESSION_TYPE\"\nexit 3\n");
+    $env = ["HOME=" . $h, "XDG_RUNTIME_DIR=" . $h, "ZENIT_SESSION_DBUS=1", "ZENIT_SESSION_NO_WALLPAPER=1", "PATH=" . $h . "/bin:/usr/bin:/bin"];
+    $r = zt.cmd($env, "sh", [zt.dist("usr/bin/zenit-session"), "cosmic", "fakesess"]);
+    zt.eq($r["status"], 3);                                       # kod wyjścia sesji przechodzi przez opakowanie
+    $log = Os.readFile($h . "/.cache/zenit/session-cosmic.log");
+    zt.has($log, "CUR=COSMIC TYPE=wayland");
+    zt.has($log, "koniec sesji cosmic (kod wyjścia 3)");
+}
+
+func t_session_wrapper_reports_missing_command() {
+    $h = zt.tmp();
+    $env = ["HOME=" . $h, "XDG_RUNTIME_DIR=" . $h, "ZENIT_SESSION_DBUS=1", "ZENIT_SESSION_NO_WALLPAPER=1", "PATH=/usr/bin:/bin"];
+    $r = zt.cmd($env, "sh", [zt.dist("usr/bin/zenit-session"), "foo", "brak-takiego-polecenia"]);
+    zt.eq($r["status"], 127);
+    zt.has(Os.readFile($h . "/.cache/zenit/session-foo.log"), "nie istnieje");
+}
+
+func t_session_catalogue_fixes_broken_desktops() {
+    $cat = catalogue();
+    $by = [];
+    foreach ($cat["desktops"] as $d) { $by[$d["id"]] = $d; }
+    foreach (["lxde", "cinnamon", "cosmic", "budgie", "enlightenment", "wayfire", "i3"] as $id) {
+        zt.isTrue($by[$id]["wrap"] === true, $id);                # sesja przez zenit-session
+        zt.isTrue(count($by[$id]["required_bins"]) > 0, $id);
+        zt.isTrue($by[$id]["session_fallback"]["exec"] !== "", $id);
+    }
+    zt.isTrue(count($by["lxde"]["fallback"]) > 0);               # LXDE bez patternu nie może kończyć się pustą instalacją
+    zt.isTrue($by["cinnamon"]["recommends"] === true);
+}
+
+func t_session_module_generates_and_wraps_sessions() {
+    $root = zt.tmp();
+    Os.mkdir($root . "/etc"); Os.mkdir($root . "/etc/zenit"); Os.mkdir($root . "/usr"); Os.mkdir($root . "/usr/bin");
+    Os.mkdir($root . "/usr/share"); Os.mkdir($root . "/usr/share/xsessions"); Os.mkdir($root . "/usr/share/wayland-sessions");
+    zt.w($root . "/etc/zenit/desktops", "lxde\ncosmic\n");
+    zt.w($root . "/usr/bin/startlxde", ""); zt.w($root . "/usr/bin/lxsession", "");
+    zt.w($root . "/usr/share/wayland-sessions/cosmic.desktop", "[Desktop Entry]\nName=COSMIC\nExec=start-cosmic\n");
+    zt.w($root . "/usr/bin/zenit-session", "#!/bin/sh\n");
+    $res = zt.py("zenitsession", 'cat = m.load_catalogue(CAT)\nm.chroot_rc = lambda root, cmd: 0\nm.execute(RT, "/", cat, None, False)\nR = 1',
+                 [], ["CAT" => zt.modpath("zenitdesktopjob") . "/desktops.json", "RT" => $root]);
+    zt.eq($res, 1);
+    zt.has(Os.readFile($root . "/usr/share/xsessions/LXDE.desktop"), "Exec=/usr/bin/zenit-session lxde startlxde");
+    zt.has(Os.readFile($root . "/usr/share/wayland-sessions/cosmic.desktop"), "Exec=/usr/bin/zenit-session cosmic start-cosmic");
+    zt.isTrue(Os.isFile($root . "/usr/share/wayland-sessions/cosmic.desktop.zenit-orig"));
+    zt.isTrue(Os.isFile($root . "/etc/zenit/desktops-report"));
+}
+
+func t_session_module_in_sequence_after_desktopjob() {
+    $seq = zt.fromAt(zt.settings(), "sequence:");
+    zt.before($seq, "zenitdesktopjob", "zenitsession");
+    zt.before($seq, "zenitsession", "zenitwallpaper");
+    zt.isTrue(Os.isFile(zt.modpath("zenitsession") . "/module.desc"));
+}
+
+func t_wallpaper_wayland_socket_is_found_without_wayland_display() {
+    $h = wpHome(["swaybg"]);
+    zt.w($h . "/rt/placeholder", "");
+    $r = zt.cmd(zt.cat(fast(), ["HOME=" . $h . "/home", "XDG_CONFIG_HOME=" . $h . "/cfg", "XDG_CACHE_HOME=" . $h . "/cache",
+        "XDG_RUNTIME_DIR=" . $h . "/rt", "XDG_SESSION_TYPE=wayland", "XDG_SESSION_DESKTOP=wayfire", "ZENIT_WALLPAPER_CONF=" . $h . "/w.conf",
+        "PATH=" . $h . "/bin:/usr/bin:/bin"]), "sh", ["-c", "python3 -c \"import socket,time;s=socket.socket(socket.AF_UNIX);s.bind('" . $h . "/rt/wayland-1');s.listen(1);time.sleep(6)\" & sleep 1; sh " . zt.dist("usr/bin/zenit-wallpaper") . " --wait; wait"]);
+    zt.eq($r["status"], 0);
+    zt.has(wpCalls($h), "swaybg");
+}
+
 # ═══ uruchomienie ═══
 
 func main() {
@@ -1403,6 +1478,14 @@ func main() {
     $t->test("blue-update: zachowuje blok tapety i cudze pliki", fn() => t_blue_keeps_wallpaper_block_in_autostart_and_user_files());
     $t->test("blue-update: --config-dir i kopia do konta", fn() => t_blue_config_dir_option_and_copy_to_user());
     $t->test("blue-update: skrypt jest POSIX sh", fn() => t_blue_script_is_posix_sh());
+
+    # sesje i tapety (zenit-session, zenitsession)
+    $t->test("sesja: opakowanie loguje i przekazuje kod wyjścia", fn() => t_session_wrapper_logs_and_passes_exit_code());
+    $t->test("sesja: opakowanie zgłasza brak polecenia", fn() => t_session_wrapper_reports_missing_command());
+    $t->test("sesja: katalog naprawia LXDE/Cinnamon/COSMIC/Budgie/Enlightenment/Wayfire/i3", fn() => t_session_catalogue_fixes_broken_desktops());
+    $t->test("sesja: moduł generuje plik sesji LXDE i opakowuje Exec", fn() => t_session_module_generates_and_wraps_sessions());
+    $t->test("sesja: moduł w sequence po zenitdesktopjob", fn() => t_session_module_in_sequence_after_desktopjob());
+    $t->test("tapeta: gniazdo Wayland znajdowane bez WAYLAND_DISPLAY", fn() => t_wallpaper_wayland_socket_is_found_without_wayland_display());
 
     $code = $t->finish();
     zt.cleanup();
