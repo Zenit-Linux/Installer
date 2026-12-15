@@ -241,9 +241,14 @@ def execute(root, live_root="/", catalogue=None, desktops=None, install=True):
 
 
 def run():
-    gs = libcalamares.globalstorage
-    root = gs.value("rootMountPoint") if gs.contains("rootMountPoint") else None
-    return execute(root, "/")
+    # To moduł naprawczy: żaden wyjątek stąd nie może przerwać instalacji (Calamares pokazałby okno błędu).
+    try:
+        gs = libcalamares.globalstorage
+        root = gs.value("rootMountPoint") if gs.contains("rootMountPoint") else None
+        return execute(root, "/")
+    except Exception as e:      # noqa: BLE001
+        _log("warning", "nieoczekiwany wyjątek (pomijam, instalacja trwa dalej): %r" % (e,))
+        return None
 
 
 def main(argv):
@@ -265,5 +270,8 @@ def main(argv):
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+# UWAGA: Calamares wykonuje main.py jako `__main__` (i bez sys.argv) — wcześniejszy goły
+# `if __name__ == "__main__": sys.exit(main(sys.argv[1:]))` odpalał się już przy ładowaniu modułu i kończył się wyjątkiem
+# („Niepoprawny główny plik skryptu … zgłosił wyjątek”). Tryb CLI (zenit-session-fix) działa tylko poza Calamaresem.
+if __name__ == "__main__" and libcalamares is None:
+    sys.exit(main(list(getattr(sys, "argv", [])[1:])))
